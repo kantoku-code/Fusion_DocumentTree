@@ -314,6 +314,6 @@ class DataFileContainer:
         適度にadsk.doEvents()を呼び出す (0.1秒間隔)
         """
         t = time.time()
-        if t - self._last_do_events_time > 0.1:
+        if t - self._last_do_events_time > 0.02:
             adsk.doEvents()
             self._last_do_events_time = t

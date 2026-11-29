@@ -205,12 +205,8 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs):
             eventArgs = {"action": "loadData"}
             app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs))
 
-            html_args.returnData = json.dumps(
-                {
-                    "action": "loading",
-                    "data": [],
-                }
-            )
+            # 即座に復帰する (JS側はこれを待たない)
+            html_args.returnData = ""
 
         elif html_args.action == "open_active":
             # オープン時

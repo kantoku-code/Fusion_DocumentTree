@@ -38,35 +38,14 @@ class TreeView {
             if (window.adsk) {
                 clearInterval(adskWaiter);
 
-                // Fusionからデータを取得 (UI描画のために少し待つ)
+                // Fusionへ準備完了を通知 (Fire and Forget)
+                // データは window.fusionJavaScriptHandler で非同期に受け取る
                 setTimeout(() => {
-                    adsk.fusionSendData("htmlLoaded", "").then((ret) => {
-                        try {
-                            const obj = JSON.parse(ret || "null");
-
-                            if (obj && obj.action === "loading") {
-                                console.log("Loading started...");
-                                return;
-                            }
-
-                            if (obj && obj.data) {
-                                // データが配列でない場合は配列にラップする
-                                if (Array.isArray(obj.data)) {
-                                    this.treeData = obj.data;
-                                } else {
-                                    this.treeData = [obj.data];
-                                }
-                                this.render();
-                            } else {
-                                this.container.innerHTML = '<p>データが見つかりませんでした</p>';
-                            }
-                        } catch (error) {
-                            console.error('データのパース中にエラーが発生しました:', error);
-                            this.container.innerHTML = '<p>データの読み込みに失敗しました</p>';
-                        }
+                    console.log("Sending htmlLoaded signal...");
+                    adsk.fusionSendData("htmlLoaded", "").then(() => {
+                        console.log("htmlLoaded signal sent.");
                     }).catch((error) => {
-                        console.error('Fusionからのデータ取得に失敗しました:', error);
-                        this.container.innerHTML = '<p>データの読み込みに失敗しました</p>';
+                        console.error('Fusionへの通知に失敗しました:', error);
                     });
                 }, 100);
             }
