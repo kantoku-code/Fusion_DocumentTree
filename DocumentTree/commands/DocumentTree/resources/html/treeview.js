@@ -69,8 +69,10 @@ class TreeView {
                         }
                     } catch (error) {
                         console.error('非同期データのパースエラー:', error);
+                        this.container.innerHTML = '<p>データの読み込みに失敗しました</p>';
                     }
                 }
+                return 'OK';
             }
         };
 

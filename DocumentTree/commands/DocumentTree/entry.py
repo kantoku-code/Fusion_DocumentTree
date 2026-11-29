@@ -55,6 +55,8 @@ ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resource
 local_handlers = []
 
 _dataContainer = None
+_isLoading = False
+_reloadRequested = False
 _myCustomEventId = "MyCustomEventId"
 _customEvent: adsk.core.CustomEvent = None
 _customEventHandler: adsk.core.CustomEventHandler = None
@@ -199,17 +201,19 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs):
         if html_args.action == "htmlLoaded":
             futil.log(f"{CMD_NAME}: htmlLoaded received.")
             # 起動時
-            _dataContainer = DataFileContainer()
-            
             # データを非同期で取得するためにCustomEventを発火
             eventArgs = {"action": "loadData"}
-            app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs))
+            if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
+                _send_error_to_palette("Error: Failed to fire loadData event.")
 
             # 即座に復帰する (JS側はこれを待たない)
             html_args.returnData = ""
 
         elif html_args.action == "open_active":
             # オープン時
+            if _dataContainer is None:
+                return
+
             data = json.loads(html_args.data)
 
             datafile: adsk.core.DataFile = _dataContainer.getDataFile(int(data["id"]))
@@ -218,18 +222,32 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs):
                 return
 
             execOpenDataFiles([datafile])
-    except:
+    except Exception as e:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
-        html_args.returnData = json.dumps(
-            {
-                "action": "send",
-                "data": {
-                    "id": -1,
-                    "text": f"Error: {traceback.format_exc()}",
-                    "icon": "fas fa-exclamation-triangle",
-                },
-            }
+        if html_args.action == "htmlLoaded":
+            _send_error_to_palette(f"Error: {e}")
+
+
+def _send_error_to_palette(msg: str):
+    try:
+        palette = ui.palettes.itemById(PALETTE_ID)
+        if not palette:
+            return
+
+        palette.sendInfoToHTML(
+            "send",
+            json.dumps(
+                {
+                    "data": {
+                        "id": -1,
+                        "text": msg,
+                        "icon": "fas fa-exclamation-triangle",
+                    }
+                }
+            ),
         )
+    except Exception:
+        futil.log("Failed to send error:\n{}".format(traceback.format_exc()))
 
 
 def command_destroy(args: adsk.core.CommandEventArgs):
@@ -244,26 +262,42 @@ class MyCustomEventHandle(adsk.core.CustomEventHandler):
         super().__init__()
 
     def notify(self, args):
+        global _dataContainer, _isLoading, _reloadRequested
         try:
             futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
-            
+
             if not args.additionalInfo:
                 return
 
             eventArgs = json.loads(args.additionalInfo)
             if eventArgs.get("action") == "loadData":
-                futil.log("Start loading data...")
+                # 読み込み中の再入は、完了後に再読み込みする
+                if _isLoading:
+                    _reloadRequested = True
+                    futil.log("Loading in progress. Reload requested.")
+                    return
 
-                global _dataContainer
-                container = _dataContainer
-                if container:
+                futil.log("Start loading data...")
+                _isLoading = True
+                try:
+                    container = DataFileContainer()
                     container.load()
-                    jstreeJson = container.getJson()
-                    
+                    _dataContainer = container
+
                     palette = ui.palettes.itemById(PALETTE_ID)
                     if palette:
-                         palette.sendInfoToHTML("send", json.dumps({"data": jstreeJson}))
-                         futil.log("Data sent to palette.")
+                        palette.sendInfoToHTML("send", json.dumps({"data": container.getJson()}))
+                        futil.log("Data sent to palette.")
+                except Exception as e:
+                    futil.log("Failed:\n{}".format(traceback.format_exc()))
+                    _send_error_to_palette(f"Error: {e}")
+                finally:
+                    _isLoading = False
+
+                if _reloadRequested:
+                    _reloadRequested = False
+                    futil.log("Reloading data...")
+                    app.fireCustomEvent(_myCustomEventId, json.dumps({"action": "loadData"}))
 
             futil.log(f"Custom Event Info: {args.additionalInfo}")
         except Exception:

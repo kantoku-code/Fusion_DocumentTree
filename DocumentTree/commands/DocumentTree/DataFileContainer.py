@@ -57,7 +57,7 @@ class DataFileContainer:
                     "id": (idx + 1) * -1,
                     "text": config.MESSAGES["ProjectNamePrefix"].format(df.parentProject.name),
                     "icon": "fab fa-fort-awesome",
-                    "thumbnail": df.thumbnail.dataObject.getAsBase64String(),
+                    "thumbnail": info["thumbnail"],
                     "children": [info],
                 }
             )
@@ -168,7 +168,7 @@ class DataFileContainer:
             # 3d
             children = getHasChildrenDataFile(datafile)
             if len(children) < 1:
-                return
+                return dataDict
 
             dictLst = [initDataDict(d) for d in children]
             dataDict["children"].extend(dictLst)
@@ -311,7 +311,7 @@ class DataFileContainer:
 
     def _doEventsIfNeeded(self):
         """
-        適度にadsk.doEvents()を呼び出す (0.1秒間隔)
+        適度にadsk.doEvents()を呼び出す (0.02秒間隔)
         """
         t = time.time()
         if t - self._last_do_events_time > 0.02:
