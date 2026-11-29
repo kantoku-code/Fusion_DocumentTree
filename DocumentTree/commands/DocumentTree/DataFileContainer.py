@@ -6,6 +6,7 @@ import traceback
 from collections import deque
 from ... import config
 from ...lib import fusionAddInUtils as futil
+from . import FileInfo
 
 
 # 対象拡張子
@@ -15,7 +16,7 @@ DRAW_FILE_EXTENSIONS = ("f2d",)
 # ロードのフェーズ
 PHASE_INIT = 0
 PHASE_UP = 1     # 親方向の探索 (ルート探し)
-PHASE_TREE = 2   # 子方向の展開 (主キュー → 低優先キュー)
+PHASE_TREE = 2   # 子方向の展開 (主キュー → 低優先キュー → バージョン確認キュー)
 PHASE_DONE = 3
 
 # アイコン (Font Awesome 5)
@@ -32,7 +33,10 @@ class DataFileContainer:
     1回の step で通信が発生するタスクは最大1つ。
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
+        """
+        初期化
+        """
         self.idNumber = 0
         self.projectNumber = 0
         # ノードID -> DataFile
@@ -46,14 +50,16 @@ class DataFileContainer:
 
         # エラーメッセージ (空でなければエラー終了)
         self.errorMessage = ""
-        # アクティブなDataFile.id
+        # アクティブなDataFile.id / キャッシュ用キー
         self.activeId = None
+        self.activeKey = None
 
         # タスクキュー
         self._phase = PHASE_INIT
         self._upQueue = deque()     # ("up", df)
         self._mainQueue = deque()   # ("down", df, nodeId, ancestorIds)
         self._lowQueue = deque()    # ("draw", df, nodeId)
+        self._verQueue = deque()    # ("ver", df, fileKey)
         # up探索済みのDataFile.id
         self._visitedIds = set()
         # ルートDataFileリスト
@@ -63,7 +69,7 @@ class DataFileContainer:
         self._initCaches()
 
 
-    def _initCaches(self):
+    def _initCaches(self) -> None:
         """
         ロード1回分のキャッシュ・計測値の初期化
         """
@@ -74,6 +80,14 @@ class DataFileContainer:
         self._fileByKey = {}
         # fileKey -> ツールチップ文字列
         self._tooltipCache = {}
+        # fileKey -> FileInfo.collect の結果
+        self._infoCache = {}
+        # fileKey -> 同じファイルのノードリスト
+        self._nodesByKey = {}
+        # fileKey -> (latestVersionNumber, outdated) 確認済みのバージョン情報
+        self._verInfo = {}
+        # 未送信のバージョン情報 {fileKey: {...}}
+        self._patches = {}
         # 計測値 name -> [累積時間, 呼び出し回数]
         self._stats = {}
 
@@ -92,7 +106,7 @@ class DataFileContainer:
         return datafile.id
 
 
-    def _addStat(self, name: str, elapsed: float):
+    def _addStat(self, name: str, elapsed: float) -> None:
         """
         計測値の加算
         """
@@ -101,7 +115,7 @@ class DataFileContainer:
         stat[1] += 1
 
 
-    def _logStats(self):
+    def _logStats(self) -> None:
         """
         計測値のログ出力
         """
@@ -114,6 +128,9 @@ class DataFileContainer:
 
     @property
     def isDone(self) -> bool:
+        """
+        ロードが完了したか
+        """
         return self._phase == PHASE_DONE
 
 
@@ -132,9 +149,48 @@ class DataFileContainer:
         return list(self._allNodes)
 
 
+    @property
+    def uniqueFiles(self) -> dict:
+        """
+        ユニークなファイル {fileKey: DataFile}
+        """
+        return dict(self._fileByKey)
+
+
+    @property
+    def versionProgress(self) -> tuple:
+        """
+        バージョン確認の進捗 (確認済み数, ユニークファイル数)
+        """
+        return len(self._verInfo), len(self._fileByKey)
+
+
+    @property
+    def isCheckingVersions(self) -> bool:
+        """
+        バージョン確認フェーズ中か (主キュー・低優先キューが空)
+        """
+        return (
+            self._phase == PHASE_TREE
+            and not self._mainQueue
+            and not self._lowQueue
+        )
+
+
+    def popPatches(self) -> dict:
+        """
+        未送信のバージョン情報を取り出す
+
+        :return: {fileKey: {"latestVersionNumber": int|None, "outdated": bool|None}}
+        """
+        patches = self._patches
+        self._patches = {}
+        return patches
+
+
     # ***** 段階的ロード *****
 
-    def step(self, budgetSec: float = 0.03):
+    def step(self, budgetSec: float = 0.03) -> tuple[list[dict], bool]:
         """
         ロードを少し進める
         キャッシュに当たるタスクは予算内でまとめて処理し、
@@ -195,7 +251,7 @@ class DataFileContainer:
         return newNodes, done
 
 
-    def _begin(self):
+    def _begin(self) -> None:
         """
         ロード開始 (実行チェックと初期タスクの投入)
         """
@@ -208,11 +264,12 @@ class DataFileContainer:
         app: adsk.core.Application = adsk.core.Application.get()
         dataFile: adsk.core.DataFile = app.activeDocument.dataFile
         self.activeId = dataFile.id
+        self.activeKey = self._cacheKey(dataFile)
         self._upQueue.append(("up", dataFile))
         self._phase = PHASE_UP
 
 
-    def _peekTask(self):
+    def _peekTask(self) -> tuple | None:
         """
         次のタスクを取得 (取り出さない)
         """
@@ -220,16 +277,18 @@ class DataFileContainer:
             return self._upQueue[0] if self._upQueue else None
 
         if self._phase == PHASE_TREE:
-            # ツリー構造を先に、図面は後から
+            # ツリー構造を先に、図面は後から、バージョン確認は最後
             if self._mainQueue:
                 return self._mainQueue[0]
             if self._lowQueue:
                 return self._lowQueue[0]
+            if self._verQueue:
+                return self._verQueue[0]
 
         return None
 
 
-    def _popTask(self):
+    def _popTask(self) -> tuple:
         """
         次のタスクを取り出す (_peekTaskと同じ順)
         """
@@ -238,10 +297,12 @@ class DataFileContainer:
 
         if self._mainQueue:
             return self._mainQueue.popleft()
-        return self._lowQueue.popleft()
+        if self._lowQueue:
+            return self._lowQueue.popleft()
+        return self._verQueue.popleft()
 
 
-    def _advancePhase(self):
+    def _advancePhase(self) -> None:
         """
         キューが空になった時のフェーズ遷移
         """
@@ -253,7 +314,7 @@ class DataFileContainer:
             self._phase = PHASE_DONE
 
 
-    def _needsNetwork(self, task) -> bool:
+    def _needsNetwork(self, task: tuple) -> bool:
         """
         タスクが通信 (参照の問い合わせ) を必要とするか
         """
@@ -267,10 +328,14 @@ class DataFileContainer:
             return self._cacheKey(df) not in self._childRefCache
         if kind == "draw":
             return self._cacheKey(df) not in self._parentRefCache
+        # "ver" は通信の有無が不明なため、予算で区切る
         return False
 
 
-    def _runTask(self, task):
+    def _runTask(self, task: tuple) -> None:
+        """
+        タスク種別に応じた処理の実行
+        """
         kind = task[0]
         if kind == "up":
             self._taskUp(task[1])
@@ -278,9 +343,11 @@ class DataFileContainer:
             self._taskDown(task[1], task[2], task[3])
         elif kind == "draw":
             self._taskDraw(task[1], task[2])
+        elif kind == "ver":
+            self._taskVer(task[1], task[2])
 
 
-    def _taskUp(self, df: adsk.core.DataFile):
+    def _taskUp(self, df: adsk.core.DataFile) -> None:
         """
         up(df): f3dの親を探す。親がなければルートにする
         """
@@ -301,7 +368,7 @@ class DataFileContainer:
                 self._upQueue.append(("up", d))
 
 
-    def _emitRoots(self):
+    def _emitRoots(self) -> None:
         """
         プロジェクトノードとルートノードを出し、ルートの down を積む
         """
@@ -320,6 +387,7 @@ class DataFileContainer:
                     "id": projectId,
                     "parentId": None,
                     "text": config.MESSAGES["ProjectNamePrefix"].format(projectName),
+                    "projectName": projectName,
                     "kind": "project",
                     "icon": ICON_PROJECT,
                     "fileId": None,
@@ -333,7 +401,7 @@ class DataFileContainer:
             self._mainQueue.append(("down", root, rootId, frozenset()))
 
 
-    def _taskDown(self, df: adsk.core.DataFile, nodeId: int, ancestorIds: frozenset):
+    def _taskDown(self, df: adsk.core.DataFile, nodeId: int, ancestorIds: frozenset) -> None:
         """
         down(df): 子のf3dを出す。孫の down は主キュー、自身の draw は低優先キューへ
         """
@@ -354,7 +422,7 @@ class DataFileContainer:
         self._lowQueue.append(("draw", df, nodeId))
 
 
-    def _taskDraw(self, df: adsk.core.DataFile, nodeId: int):
+    def _taskDraw(self, df: adsk.core.DataFile, nodeId: int) -> None:
         """
         draw(df): parentReferencesのf2dを出す
         """
@@ -363,7 +431,35 @@ class DataFileContainer:
                 self._addFileNode(d, nodeId)
 
 
-    def _addNode(self, node: dict):
+    def _taskVer(self, df: adsk.core.DataFile, fileKey: str) -> None:
+        """
+        ver(df): 最新バージョン番号を取得し、同じファイルの全ノードに反映する
+        """
+        t = time.perf_counter()
+        try:
+            latest = df.latestVersionNumber
+        except Exception:
+            latest = None
+        finally:
+            self._addStat("latestVersionNumber", time.perf_counter() - t)
+
+        try:
+            current = df.versionNumber
+        except Exception:
+            current = None
+
+        outdated = FileInfo.isOutdated(current, latest)
+        self._verInfo[fileKey] = (latest, outdated)
+        for node in self._nodesByKey.get(fileKey, []):
+            node["latestVersionNumber"] = latest
+            node["outdated"] = outdated
+        self._patches[fileKey] = {"latestVersionNumber": latest, "outdated": outdated}
+
+
+    def _addNode(self, node: dict) -> None:
+        """
+        ノードの登録 (全ノードリストとstep中の新規ノード受け皿へ追加)
+        """
         self._allNodes.append(node)
         if self._newNodes is not None:
             self._newNodes.append(node)
@@ -386,8 +482,10 @@ class DataFileContainer:
             self._fileIds[id] = fileKey
 
             # 同一ファイルは1つだけ記録 (サムネイル共有用)
+            # 初出のファイルはバージョン確認を積む
             if fileKey not in self._fileByKey:
                 self._fileByKey[fileKey] = datafile
+                self._verQueue.append(("ver", datafile, fileKey))
 
             ext = datafile.fileExtension
 
@@ -400,19 +498,30 @@ class DataFileContainer:
                 icon = ICON_F2D
                 kind = "f2d"
 
-            # ツールチップ・サムネイルは後から取得する
-            self._addNode(
-                {
-                    "id": id,
-                    "parentId": parentId,
-                    "text": self._get_data_file_fullname(datafile),
-                    "kind": kind,
-                    "icon": icon,
-                    "fileId": fileKey,
-                    "fileKey": fileKey,
-                    "thumbKey": None,
-                }
-            )
+            try:
+                versionNumber = datafile.versionNumber
+            except Exception:
+                versionNumber = None
+
+            # 確認済みならバージョン情報を引き継ぐ
+            latest, outdated = self._verInfo.get(fileKey, (None, None))
+
+            # ツールチップ・サムネイル・最新バージョンは後から取得する
+            node = {
+                "id": id,
+                "parentId": parentId,
+                "text": self._get_data_file_fullname(datafile),
+                "kind": kind,
+                "icon": icon,
+                "fileId": fileKey,
+                "fileKey": fileKey,
+                "thumbKey": None,
+                "versionNumber": versionNumber,
+                "latestVersionNumber": latest,
+                "outdated": outdated,
+            }
+            self._nodesByKey.setdefault(fileKey, []).append(node)
+            self._addNode(node)
             return id
         finally:
             self._addStat("addFileNode", time.perf_counter() - t)
@@ -497,7 +606,7 @@ class DataFileContainer:
 
     # ***** パレットからの問い合わせ *****
 
-    def resolveDataFile(self, id, fileId, latest: bool = False) -> adsk.core.DataFile:
+    def resolveDataFile(self, id: int, fileId: str, latest: bool = False) -> adsk.core.DataFile:
         """
         ノードID・fileIdからデータファイルを取得
         ローダーに同じIDかつ同じfileIdのノードがあればそれを使い、
@@ -524,7 +633,7 @@ class DataFileContainer:
             return None
 
 
-    def getTooltip(self, id, fileId) -> str:
+    def getTooltip(self, id: int, fileId: str) -> str:
         """
         ノードからツールチップ文字列を取得 (versionId単位でキャッシュ)
 
@@ -542,9 +651,26 @@ class DataFileContainer:
 
         key = self._cacheKey(datafile)
         if key not in self._tooltipCache:
-            self._tooltipCache[key] = self._get_tooltip_comment(datafile)
+            info = self.getFileInfo(datafile)
+            self._tooltipCache[key] = FileInfo.formatTooltip(info, config.MESSAGES["UnknownUser"])
 
         return self._tooltipCache[key]
+
+
+    def getFileInfo(self, datafile: adsk.core.DataFile) -> dict:
+        """
+        ファイル情報の取得 (versionId単位でキャッシュ)
+
+        :param datafile: 対象データファイル
+        :return: FileInfo.collect の結果
+        :rtype: dict
+        """
+        key = self._cacheKey(datafile)
+        if key not in self._infoCache:
+            t = time.perf_counter()
+            self._infoCache[key] = FileInfo.collect(datafile)
+            self._addStat("fileInfo", time.perf_counter() - t)
+        return self._infoCache[key]
 
 
     def requestThumbnails(self) -> dict:
@@ -567,30 +693,6 @@ class DataFileContainer:
 
         futil.log(f"Thumbnail requests: {len(futures)} ({time.perf_counter() - t:.3f}s)")
         return futures
-
-
-    def _get_tooltip_comment(self, datafile: adsk.core.DataFile) -> str:
-        """
-        ノードのツールチップに表示するファイル情報の取得
-
-        :param datafile: 対象データファイル
-        :type datafile: adsk.core.DataFile
-        :return: データファイル情報
-        :rtype: str
-        """
-
-        displyName: str
-        try:
-            displyName = datafile.createdBy.displayName
-        except Exception:
-            displyName = config.MESSAGES["UnknownUser"]
-
-        msg = [
-            f"FileName: {self._get_data_file_fullname(datafile)}  Version: {datafile.versionNumber}",
-            f"User: {displyName}",
-            f"{datafile.description}",
-        ]
-        return "\n".join(msg)
 
 
     def _get_data_file_fullname(self, datafile: adsk.core.DataFile) -> str:

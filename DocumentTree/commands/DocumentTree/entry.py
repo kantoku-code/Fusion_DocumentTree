@@ -9,6 +9,7 @@ import adsk.core
 from ... import config
 from ...lib import fusionAddInUtils as futil
 from .DataFileContainer import DataFileContainer
+from . import Exporter as ExporterModule
 from . import TreeStore
 
 app = adsk.core.Application.get()
@@ -70,6 +71,12 @@ LOAD_STEP_RETRY_INTERVAL = 0.1  # 再試行間隔(秒)
 _loadId = 0             # ロードの世代番号 (古いロードのstepは無視する)
 _isLoading = False
 _loadActiveId = None    # ロード中/最後にロードしたアクティブDataFile.id
+_loadTreeDone = False   # ツリー構造の読み込みが完了したか (以降はバージョン確認のみ)
+
+# エクスポート用
+EXPORT_STEP_BUDGET = 0.03
+_exportId = 0                   # エクスポートの世代番号
+_exporter: ExporterModule.Exporter = None      # 実行中のエクスポート
 
 # サムネイル非同期取得用
 THUMB_POLL_INTERVAL = 0.2
@@ -82,7 +89,10 @@ _thumbStartTime = 0
 
 
 # Executed when add-in is run.
-def start():
+def start() -> None:
+    """
+    アドイン開始時の処理 (コマンド・ボタン・CustomEventの登録)
+    """
     # コマンドの定義を作成する。
     cmd_def = ui.commandDefinitions.addButtonDefinition(
         CMD_ID, CMD_NAME, CMD_Description, ICON_FOLDER
@@ -123,11 +133,15 @@ def start():
 
 
 # Executed when add-in is stopped.
-def stop():
+def stop() -> None:
+    """
+    アドイン停止時の処理 (ロード停止、UI要素・CustomEventの解除)
+    """
     # ロード停止
     global _loadId, _isLoading
     _loadId += 1
     _isLoading = False
+    _cancel_export()
 
     # Get the various UI elements for this command
     workspace = ui.workspaces.itemById(WORKSPACE_ID)
@@ -162,7 +176,12 @@ def stop():
     palette_handlers = []
 
 
-def command_created(args: adsk.core.CommandCreatedEventArgs):
+def command_created(args: adsk.core.CommandCreatedEventArgs) -> None:
+    """
+    コマンド作成イベントハンドラ (execute/destroyハンドラを登録する)
+
+    :param args: コマンド作成イベントの引数
+    """
     futil.log(f"{CMD_NAME}: Command created event.")
 
     futil.add_handler(
@@ -173,7 +192,12 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     )
 
 
-def command_execute(args: adsk.core.CommandEventArgs):
+def command_execute(args: adsk.core.CommandEventArgs) -> None:
+    """
+    コマンド実行イベントハンドラ (パレットの表示・作成)
+
+    :param args: コマンドイベントの引数
+    """
     # General logging for debug.
     futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
 
@@ -217,16 +241,31 @@ def command_execute(args: adsk.core.CommandEventArgs):
         palette.dockingState = PALETTE_DOCKING
 
 
-def palette_closed(args: adsk.core.UserInterfaceGeneralEventArgs):
+def palette_closed(args: adsk.core.UserInterfaceGeneralEventArgs) -> None:
+    """
+    パレットclosedイベントハンドラ
+
+    :param args: UI一般イベントの引数
+    """
     # 閉じる = 非表示のため、ハンドラは保持する
     futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
 
 
-def palette_navigating(args: adsk.core.NavigationEventArgs):
+def palette_navigating(args: adsk.core.NavigationEventArgs) -> None:
+    """
+    パレットnavigatingURLイベントハンドラ
+
+    :param args: ナビゲーションイベントの引数
+    """
     futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
 
 
-def palette_incoming(html_args: adsk.core.HTMLEventArgs):
+def palette_incoming(html_args: adsk.core.HTMLEventArgs) -> None:
+    """
+    HTMLからのメッセージ受信イベントハンドラ (actionごとに処理を振り分ける)
+
+    :param html_args: HTMLイベントの引数
+    """
     futil.log(f"{CMD_NAME}: {html_args.firingEvent.name}")
 
     try:
@@ -260,11 +299,19 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs):
         elif action == "saveSettings":
             TreeStore.saveSettings(json.loads(html_args.data))
 
+        elif action == "export":
+            # エクスポート (保存ダイアログはCustomEvent側で表示する)
+            obj = json.loads(html_args.data or "{}")
+            fmt = obj.get("format") if isinstance(obj, dict) else None
+            eventArgs = {"action": "startExport", "format": fmt}
+            if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
+                _send_export_status("error", config.MESSAGES["ExportError"].format("Failed to fire startExport event."))
+
     except Exception:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
 
 
-def _parse_node_ref(data: str):
+def _parse_node_ref(data: str) -> tuple[int | None, str | None]:
     """
     {"id": int, "fileId": str|null} の解析
 
@@ -288,11 +335,21 @@ def _parse_node_ref(data: str):
 
 
 def _resolve_data_file(data: str, latest: bool = False) -> adsk.core.DataFile:
+    """
+    ノード参照のJSON文字列からDataFileを解決する
+
+    :param data: {"id": int, "fileId": str|null} のJSON文字列
+    :param latest: Trueの場合、最新バージョンを取得する
+    :return: 解決したDataFile
+    """
     id, fileId = _parse_node_ref(data)
     return _get_container().resolveDataFile(id, fileId, latest)
 
 
 def _get_container() -> DataFileContainer:
+    """
+    DataFileContainerを取得する (未生成なら作成)
+    """
     global _dataContainer
     if _dataContainer is None:
         _dataContainer = DataFileContainer()
@@ -300,13 +357,16 @@ def _get_container() -> DataFileContainer:
 
 
 def _get_palette() -> adsk.core.Palette:
+    """
+    パレットを取得する (存在しない/無効な場合はNone)
+    """
     palette = ui.palettes.itemById(PALETTE_ID)
     if not palette or not palette.isValid:
         return None
     return palette
 
 
-def _get_active_file_id():
+def _get_active_file_id() -> str | None:
     """
     アクティブドキュメントのDataFile.id (未保存などで無い場合はNone)
     """
@@ -322,11 +382,27 @@ def _get_active_file_id():
         return None
 
 
-def _send_to_palette(palette: adsk.core.Palette, action: str, data: dict):
+def _send_to_palette(palette: adsk.core.Palette, action: str, data: dict) -> None:
+    """
+    パレットへ情報をJSONで送信する
+
+    :param palette: 送信先のパレット
+    :param action: アクション名
+    :param data: 送信するデータ
+    """
     palette.sendInfoToHTML(action, json.dumps(data))
 
 
-def _send_status(palette: adsk.core.Palette, loadId: int, state: str, text: str, count: int = 0):
+def _send_status(palette: adsk.core.Palette, loadId: int, state: str, text: str, count: int = 0) -> None:
+    """
+    ロード状況(status)をパレットへ送信する
+
+    :param palette: 送信先のパレット
+    :param loadId: ロードの世代番号
+    :param state: 状態 (loading / done / error など)
+    :param text: 表示メッセージ
+    :param count: 処理済みファイル数
+    """
     _send_to_palette(
         palette,
         "status",
@@ -339,7 +415,12 @@ def _send_status(palette: adsk.core.Palette, loadId: int, state: str, text: str,
     )
 
 
-def _send_error_to_palette(msg: str):
+def _send_error_to_palette(msg: str) -> None:
+    """
+    エラーメッセージをパレットへ送信する
+
+    :param msg: エラーメッセージ
+    """
     try:
         palette = _get_palette()
         if not palette:
@@ -350,37 +431,77 @@ def _send_error_to_palette(msg: str):
         futil.log("Failed to send error:\n{}".format(traceback.format_exc()))
 
 
-def _fire_start_load(force: bool):
+def _fire_start_load(force: bool) -> None:
+    """
+    startLoadのCustomEventを発火する (失敗時はパレットへエラー送信)
+
+    :param force: Falseの場合、同じファイルのロード中なら開始しない
+    """
     eventArgs = {"action": "startLoad", "force": force}
     if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
         _send_error_to_palette("Error: Failed to fire startLoad event.")
 
 
 def _fire_load_step(loadId: int) -> bool:
+    """
+    loadStepのCustomEventを発火する (失敗時は別スレッドで再試行)
+
+    :param loadId: ロードの世代番号
+    :return: 発火に成功した、または再試行を開始した場合True
+    """
     eventArgs = {"action": "loadStep", "loadId": loadId}
-    info = json.dumps(eventArgs)
+    return _fire_with_retry(json.dumps(eventArgs), lambda: loadId == _loadId)
+
+
+def _fire_export_step(exportId: int) -> bool:
+    """
+    exportStepのCustomEventを発火する (失敗時は別スレッドで再試行)
+
+    :param exportId: エクスポートの世代番号
+    :return: 発火に成功した、または再試行を開始した場合True
+    """
+    eventArgs = {"action": "exportStep", "exportId": exportId}
+    return _fire_with_retry(json.dumps(eventArgs), lambda: exportId == _exportId)
+
+
+def _fire_with_retry(info: str, isCurrent) -> bool:
+    """
+    CustomEventを発火する (失敗時は別スレッドで再試行)
+
+    :param info: additionalInfo
+    :param isCurrent: 再試行を続けるか判定する関数 (古い世代になったらFalse)
+    :return: 発火に成功した、または再試行を開始した場合True
+    """
     if app.fireCustomEvent(_myCustomEventId, info):
         return True
 
     # 失敗時は別スレッドで再試行する
-    def retry():
+    def retry() -> None:
+        """
+        イベント発火の再試行
+        """
         # 注意: このスレッドからは fireCustomEvent 以外のFusion APIを呼ばないこと
         for _ in range(LOAD_STEP_RETRY_COUNT):
             time.sleep(LOAD_STEP_RETRY_INTERVAL)
-            if loadId != _loadId:
+            if not isCurrent():
                 return
             try:
                 if app.fireCustomEvent(_myCustomEventId, info):
                     return
             except Exception:
                 break
-        print(f"Failed to fire loadStep event. (loadId: {loadId})")
+        print(f"Failed to fire event. ({info})")
 
     threading.Thread(target=retry, daemon=True).start()
     return True
 
 
-def command_destroy(args: adsk.core.CommandEventArgs):
+def command_destroy(args: adsk.core.CommandEventArgs) -> None:
+    """
+    コマンド破棄イベントハンドラ
+
+    :param args: コマンドイベントの引数
+    """
     futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
 
     global local_handlers
@@ -388,10 +509,19 @@ def command_destroy(args: adsk.core.CommandEventArgs):
 
 
 class MyCustomEventHandle(adsk.core.CustomEventHandler):
-    def __init__(self):
+    """
+    CustomEventハンドラ (startLoad / loadStep / pollThumbnails を処理する)
+    """
+
+    def __init__(self) -> None:
         super().__init__()
 
-    def notify(self, args):
+    def notify(self, args: adsk.core.CustomEventArgs) -> None:
+        """
+        CustomEvent受信時の処理
+
+        :param args: CustomEventの引数
+        """
         try:
             if not args.additionalInfo:
                 return
@@ -408,23 +538,29 @@ class MyCustomEventHandle(adsk.core.CustomEventHandler):
                 _load_step(eventArgs.get("loadId"))
                 return
 
+            if action == "exportStep":
+                _export_step(eventArgs.get("exportId"))
+                return
+
             futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
             futil.log(f"Custom Event Info: {args.additionalInfo}")
 
             if action == "startLoad":
                 _start_load(bool(eventArgs.get("force")))
+            elif action == "startExport":
+                _start_export(eventArgs.get("format"))
         except Exception:
             futil.log("Failed:\n{}".format(traceback.format_exc()))
 
 
-def _start_load(force: bool):
+def _start_load(force: bool) -> None:
     """
     ロード開始
     キャッシュがあれば先に表示し(buffer)、無ければ空のツリーに順次表示する(live)
 
     :param force: Falseの場合、同じファイルのロード中なら何もしない
     """
-    global _loadId, _isLoading, _loadActiveId, _dataContainer
+    global _loadId, _isLoading, _loadActiveId, _dataContainer, _loadTreeDone
 
     palette = _get_palette()
     if not palette:
@@ -438,12 +574,14 @@ def _start_load(force: bool):
     _loadId += 1
     loadId = _loadId
 
-    # 前回のサムネイル取得を破棄
+    # 前回のサムネイル取得・エクスポートを破棄
     _stop_thumbnail_polling()
+    _cancel_export()
 
     futil.log(f"Start loading data... (loadId: {loadId})")
     _dataContainer = DataFileContainer()
     _isLoading = True
+    _loadTreeDone = False
     _loadActiveId = activeId
 
     try:
@@ -472,32 +610,35 @@ def _start_load(force: bool):
         _abort_load(f"Error: {e}")
 
 
-def _abort_load(msg: str = ""):
+def _abort_load(msg: str = "") -> None:
     """
     ロードの中止 (次回のボタン押下で再読み込みされるようにする)
     """
-    global _isLoading, _loadActiveId
+    global _isLoading, _loadActiveId, _loadTreeDone
     _isLoading = False
+    _loadTreeDone = False
     _loadActiveId = None
     if msg:
         _send_error_to_palette(msg)
 
 
-def _cancel_load():
+def _cancel_load() -> None:
     """
-    実行中のロードとサムネイル取得を止める
+    実行中のロードとサムネイル取得・エクスポートを止める
     """
     global _loadId
     _loadId += 1
     _stop_thumbnail_polling()
+    _cancel_export()
     _abort_load()
 
 
-def _load_step(loadId):
+def _load_step(loadId: int) -> None:
     """
     ロードを1ステップ進める (メインスレッドで実行)
+    ツリー構造が揃った時点で done を送り、以降はバージョン情報 (patchNodes) を送る
     """
-    global _isLoading
+    global _isLoading, _loadTreeDone
 
     # 古いロードのstepは無視
     if loadId != _loadId or not _isLoading:
@@ -517,39 +658,182 @@ def _load_step(loadId):
         if len(nodes) > 0:
             _send_to_palette(palette, "addNodes", {"loadId": loadId, "nodes": nodes})
 
+        if done:
+            # エラー・データなし (ツリー完了前に終わった場合)
+            if container.errorMessage:
+                _abort_load(container.errorMessage)
+                return
+
+            if len(container.getNodes()) < 1:
+                _abort_load(config.MESSAGES["NoDataError"])
+                return
+
+        # ツリー構造の完了 (バージョン確認の前)
+        if not _loadTreeDone and (done or container.isCheckingVersions):
+            _loadTreeDone = True
+            _send_status(palette, loadId, "done", _load_done_text(container), count)
+            _send_to_palette(palette, "done", {"loadId": loadId})
+            futil.log("Data sent to palette.")
+
+            TreeStore.saveTree(container.activeId, container.getNodes())
+
+            # ツリー送信後にサムネイル取得を開始
+            try:
+                _start_thumbnail_polling(container)
+            except Exception:
+                futil.log("Failed to start thumbnails:\n{}".format(traceback.format_exc()))
+
+        # バージョン情報
+        patches = container.popPatches()
+        if len(patches) > 0:
+            checked, total = container.versionProgress
+            _send_to_palette(
+                palette,
+                "patchNodes",
+                {"loadId": loadId, "patches": patches, "checked": checked, "total": total},
+            )
+
         if not done:
-            _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(count), count)
+            if not _loadTreeDone:
+                _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(count), count)
             if not _fire_load_step(loadId):
                 raise Exception("Failed to fire loadStep event.")
             return
 
-        # 完了
-        if container.errorMessage:
-            _abort_load(container.errorMessage)
-            return
-
-        if len(container.getNodes()) < 1:
-            _abort_load(config.MESSAGES["NoDataError"])
-            return
-
+        # 全完了 (バージョン情報込みでキャッシュを更新)
         _isLoading = False
-        _send_status(palette, loadId, "done", config.MESSAGES["LoadDone"].format(count), count)
-        _send_to_palette(palette, "done", {"loadId": loadId})
-        futil.log("Data sent to palette.")
-
+        _send_status(palette, loadId, "done", _load_done_text(container), count)
         TreeStore.saveTree(container.activeId, container.getNodes())
-
-        # ツリー送信後にサムネイル取得を開始
-        try:
-            _start_thumbnail_polling(container)
-        except Exception:
-            futil.log("Failed to start thumbnails:\n{}".format(traceback.format_exc()))
+        futil.log("Version check completed.")
     except Exception as e:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
         _abort_load(f"Error: {e}")
 
 
-def _start_thumbnail_polling(container: DataFileContainer):
+def _load_done_text(container: DataFileContainer) -> str:
+    """
+    完了時のステータス文字列 (最新でない参照があれば件数を付ける)
+    """
+    count = container.fileNodeCount
+    outdated = sum(1 for n in container.getNodes() if n.get("outdated"))
+    if outdated > 0:
+        return config.MESSAGES["LoadDoneOutdated"].format(count, outdated)
+    return config.MESSAGES["LoadDone"].format(count)
+
+
+# ***** エクスポート *****
+
+def _send_export_status(state: str, text: str, done: int = 0, total: int = 0) -> None:
+    """
+    エクスポート状況をパレットへ送信する
+
+    :param state: running / done / error / cancel
+    :param text: 表示メッセージ
+    """
+    try:
+        palette = _get_palette()
+        if not palette:
+            return
+        _send_to_palette(
+            palette,
+            "exportStatus",
+            {"state": state, "text": text, "done": done, "total": total},
+        )
+    except Exception:
+        futil.log("Failed to send export status:\n{}".format(traceback.format_exc()))
+
+
+def _cancel_export() -> None:
+    """
+    実行中のエクスポートを止める
+    """
+    global _exportId, _exporter
+    _exportId += 1
+    _exporter = None
+
+
+def _start_export(fmt: str) -> None:
+    """
+    エクスポート開始 (保存先を選択し、ファイル情報の収集を始める)
+
+    :param fmt: "csv" / "json"
+    """
+    global _exportId, _exporter
+
+    if fmt not in ExporterModule.FORMATS:
+        _send_export_status("error", config.MESSAGES["ExportError"].format(f"Unknown format: {fmt}"))
+        return
+
+    if _exporter is not None:
+        futil.log("Export in progress. Skip startExport.")
+        return
+
+    container = _dataContainer
+    if not _loadTreeDone or container is None or container.errorMessage or len(container.getNodes()) < 1:
+        _send_export_status("error", config.MESSAGES["ExportNotReady"])
+        return
+
+    try:
+        dlg = ui.createFileDialog()
+        dlg.isMultiSelectEnabled = False
+        dlg.title = config.MESSAGES["ExportTitle"]
+        dlg.filter = "CSV (*.csv)" if fmt == "csv" else "JSON (*.json)"
+        dlg.initialFilename = ExporterModule.defaultFileName(container, fmt)
+        if dlg.showSave() != adsk.core.DialogResults.DialogOK:
+            _send_export_status("cancel", "")
+            return
+
+        path = dlg.filename
+        if not path.lower().endswith(f".{fmt}"):
+            path += f".{fmt}"
+
+        _exportId += 1
+        exportId = _exportId
+        _exporter = ExporterModule.Exporter(container, fmt, path)
+        done, total = _exporter.progress
+        futil.log(f"Start export: {path} ({total} files)")
+        _send_export_status("running", config.MESSAGES["Exporting"].format(done, total), done, total)
+
+        if not _fire_export_step(exportId):
+            raise Exception("Failed to fire exportStep event.")
+    except Exception as e:
+        futil.log("Export Failed:\n{}".format(traceback.format_exc()))
+        _exporter = None
+        _send_export_status("error", config.MESSAGES["ExportError"].format(e))
+
+
+def _export_step(exportId: int) -> None:
+    """
+    エクスポートを1ステップ進める (メインスレッドで実行)
+    """
+    global _exporter
+
+    # 古いエクスポートのstepは無視
+    if exportId != _exportId or _exporter is None:
+        return
+
+    exporter = _exporter
+    try:
+        collected = exporter.step(EXPORT_STEP_BUDGET)
+        done, total = exporter.progress
+
+        if not collected:
+            _send_export_status("running", config.MESSAGES["Exporting"].format(done, total), done, total)
+            if not _fire_export_step(exportId):
+                raise Exception("Failed to fire exportStep event.")
+            return
+
+        exporter.write()
+        _exporter = None
+        futil.log(f"Export completed: {exporter.path}")
+        _send_export_status("done", config.MESSAGES["ExportDone"].format(exporter.path), done, total)
+    except Exception as e:
+        futil.log("Export Failed:\n{}".format(traceback.format_exc()))
+        _exporter = None
+        _send_export_status("error", config.MESSAGES["ExportError"].format(e))
+
+
+def _start_thumbnail_polling(container: DataFileContainer) -> None:
     """
     サムネイルFutureを一括発行し、ポーリングスレッドを開始する
     """
@@ -568,7 +852,10 @@ def _start_thumbnail_polling(container: DataFileContainer):
     stopEvent = threading.Event()
     _thumbStopEvent = stopEvent
 
-    def worker():
+    def worker() -> None:
+        """
+        サムネイル確認用のpollThumbnailsイベントを定期的に発火する
+        """
         # 注意: このスレッドからは fireCustomEvent 以外のFusion APIを呼ばないこと
         info = json.dumps({"action": "pollThumbnails", "generation": generation})
         limit = time.time() + THUMB_TIMEOUT + 5
@@ -585,7 +872,7 @@ def _start_thumbnail_polling(container: DataFileContainer):
     thread.start()
 
 
-def _stop_thumbnail_polling(wait: bool = False):
+def _stop_thumbnail_polling(wait: bool = False) -> None:
     """
     ポーリングスレッドを停止し、Futureを破棄する
 
@@ -604,7 +891,7 @@ def _stop_thumbnail_polling(wait: bool = False):
     _thumbThread = None
 
 
-def _poll_thumbnails(generation):
+def _poll_thumbnails(generation: int) -> None:
     """
     サムネイルFutureの状態確認 (メインスレッドで実行)
     完了分をまとめてパレットへ送る
@@ -666,10 +953,18 @@ def _poll_thumbnails(generation):
 
 
 # ファイルを開く
-def execOpenDataFiles(dataFiles: list):
+def execOpenDataFiles(dataFiles: list[adsk.core.DataFile]) -> None:
+    """
+    DataFileを開く (既に開いている場合はアクティブ化する)
+
+    :param dataFiles: 開くDataFileのリスト
+    """
     docs: adsk.core.Documents = futil.app.documents
 
-    def getDocFromDatafileId(id) -> adsk.fusion.FusionDocument:
+    def getDocFromDatafileId(id: str) -> adsk.fusion.FusionDocument:
+        """
+        DataFile.idに一致する開いているドキュメントを返す (無ければNone)
+        """
         for d in docs:
             if not d.dataFile:
                 continue

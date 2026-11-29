@@ -25,6 +25,7 @@
   --tooltip-border: #999999;
   --spinner-track: #d6d6d6;
   --error: #c42b1c;
+  --warn: #c87d00;
 }
 
 html[data-theme="dark"] {
@@ -53,6 +54,7 @@ html[data-theme="dark"] {
   --tooltip-border: #454545;
   --spinner-track: #444444;
   --error: #f48771;
+  --warn: #e5a33a;
 }
 
 /* ---- base ---- */
@@ -138,6 +140,15 @@ body {
 
 .tv-btn:focus-visible {
   outline: 1px solid var(--focus);
+}
+
+.tv-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.tv-btn:disabled:hover {
+  background: transparent;
 }
 
 /* ---- tree ---- */
@@ -266,7 +277,8 @@ body {
 }
 
 .tv-label {
-  flex: 1 1 auto;
+  /* 伸ばさない（バージョンずれの印を名前の直後に置くため） */
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -280,6 +292,35 @@ body {
   font-weight: 700;
   background: var(--match-bg);
   border-radius: 2px;
+}
+
+/* バージョンずれ（自身: 警告アイコン / 子孫にずれ: 点） */
+.tv-warn,
+.tv-warn-dot {
+  display: none;
+  flex: none;
+}
+
+.tv-warn {
+  margin-left: 4px;
+  font-size: 11px;
+  color: var(--warn);
+}
+
+.tv-warn-dot {
+  width: 6px;
+  height: 6px;
+  margin: 0 3px 0 6px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.tv-row.is-outdated > .tv-warn {
+  display: inline-block;
+}
+
+.tv-row.has-outdated:not(.is-outdated) > .tv-warn-dot {
+  display: inline-block;
 }
 
 /* ---- message (ツリーが空のとき) ---- */

@@ -27,6 +27,15 @@
                 <path d="M4 13h8" fill="none" stroke="currentColor" stroke-width="1.2" />
             </svg>
         </button>
+        <button type="button" class="tv-btn" data-cmd="export" data-tooltip="エクスポート" aria-label="エクスポート"
+            aria-haspopup="menu" disabled>
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2"
+                    stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M3 11v2.5h10V11" fill="none" stroke="currentColor" stroke-width="1.2"
+                    stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+        </button>
         <button type="button" class="tv-btn" data-cmd="reload" data-tooltip="再読み込み" aria-label="再読み込み">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M13 8a5 5 0 1 1-1.6-3.7" fill="none" stroke="currentColor" stroke-width="1.2"
@@ -62,6 +71,11 @@
         <div class="ctx-item" data-action="open">ファイルを開く</div>
         <div class="ctx-item" data-action="expand">展開</div>
         <div class="ctx-item" data-action="collapse">折りたたむ</div>
+    </div>
+
+    <div id="export-menu" class="ctx-menu" role="menu" hidden>
+        <div class="ctx-item" role="menuitem" data-format="csv">CSV で出力</div>
+        <div class="ctx-item" role="menuitem" data-format="json">JSON で出力</div>
     </div>
 
     <div id="tooltip" class="tooltip" hidden>

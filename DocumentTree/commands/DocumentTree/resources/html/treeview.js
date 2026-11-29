@@ -29,6 +29,8 @@ const settingsEl = document.getElementById("settings");
 const settingsPanelEl = settingsEl.querySelector(".settings-panel");
 const settingsCloseEl = settingsEl.querySelector(".settings-close");
 const settingsBtnEl = toolbarEl.querySelector('.tv-btn[data-cmd="settings"]');
+const exportBtnEl = toolbarEl.querySelector('.tv-btn[data-cmd="export"]');
+const exportMenuEl = document.getElementById("export-menu");
 const themeEl = document.getElementById("setting-theme");
 
 // ---- view（表示中 / バッファのツリー） ----
@@ -78,8 +80,29 @@ function createNodeElement(node, depth) {
   label.textContent = node.text || "";
   row.appendChild(label);
 
+  // バージョンずれの印（自身がずれ: 警告アイコン / 子孫にずれ: 点）
+  const warn = document.createElement("i");
+  warn.className = "tv-warn fas fa-exclamation-triangle";
+  warn.setAttribute("aria-hidden", "true");
+  row.appendChild(warn);
+  const dot = document.createElement("span");
+  dot.className = "tv-warn-dot";
+  dot.setAttribute("aria-hidden", "true");
+  row.appendChild(dot);
+  if (node.outdated) row.classList.add("is-outdated");
+
   li.appendChild(row);
   return li;
+}
+
+// 祖先の「子孫にずれあり」の印を付け直す
+function refreshOutdated(v) {
+  const marked = new Set();
+  for (const e of v.entries.values()) {
+    if (!e.node.outdated) continue;
+    for (let p = e.parent; p && !marked.has(p); p = p.parent) marked.add(p);
+  }
+  for (const e of v.entries.values()) e.row.classList.toggle("has-outdated", marked.has(e));
 }
 
 // ノードを1件追加する（親の ul に追記。最初の子が来たら ul とシェブロンを作る）
@@ -172,6 +195,7 @@ function applyState(v, state) {
 function showView(v, state) {
   hidePopups();
   if (state) applyState(v, state);
+  refreshOutdated(v);
   view = v;
   treeEl.replaceChildren(v.root);
   markAllMatches(v);
@@ -529,7 +553,41 @@ function hideContextMenu() {
 
 function hidePopups() {
   hideContextMenu();
+  hideExportMenu();
   hideTooltip();
+}
+
+// ---- export ----
+// exportInfo: null | { state: "running" | "done" | "error", text }
+let exportInfo = null;
+
+function hideExportMenu() {
+  exportMenuEl.hidden = true;
+}
+
+function canExport() {
+  return phase === "done" && view.entries.size > 0 && !(exportInfo && exportInfo.state === "running");
+}
+
+function updateExportButton() {
+  exportBtnEl.disabled = !canExport();
+}
+
+function showExportMenu() {
+  if (!canExport()) return;
+  const r = exportBtnEl.getBoundingClientRect();
+  placePopup(exportMenuEl, r.left, r.bottom, 2);
+}
+
+function requestExport(format) {
+  if (!canExport()) return;
+  exportInfo = { state: "running", text: "保存先を選択してください..." };
+  renderStatus();
+  sendToFusion("export", JSON.stringify({ format })).catch((err) => {
+    console.error("エクスポートの要求に失敗しました:", err);
+    exportInfo = { state: "error", text: "エクスポートの要求に失敗しました" };
+    renderStatus();
+  });
 }
 
 function showContextMenu(entry, x, y) {
@@ -618,15 +676,27 @@ function renderStatus() {
       break;
     case "done":
       text = texts.done || `読み込み完了 (${view.entries.size}件)`;
+      if (versionCheck && versionCheck.checked < versionCheck.total) {
+        spin = true;
+        text += ` ・バージョン確認中 (${versionCheck.checked}/${versionCheck.total})`;
+      }
       break;
     case "error":
       text = texts.error || "読み込みに失敗しました";
       break;
   }
+  // エクスポートの状況はロード完了後の表示より優先する
+  let isError = phase === "error";
+  if (exportInfo && phase === "done") {
+    text = exportInfo.text;
+    spin = exportInfo.state === "running";
+    isError = exportInfo.state === "error";
+  }
   statusTextEl.textContent = text;
   statusEl.title = phase === "loading" && texts.loading ? texts.loading : text;
   statusSpinnerEl.hidden = !spin;
-  statusEl.classList.toggle("is-error", phase === "error");
+  statusEl.classList.toggle("is-error", isError);
+  updateExportButton();
 }
 
 function updateMessage() {
@@ -655,6 +725,7 @@ let latestLoadId = -Infinity; // 受け取った begin / tree の最新 loadId
 let activeLoadId = null; // begin を受けたロード
 let bufferView = null; // buffer モードで裏に組み立て中のツリー
 let liveRestore = null; // live モードで復元する状態
+let versionCheck = null; // バージョン確認の進捗 { checked, total }
 
 function isStale(d) {
   return typeof d.loadId === "number" && d.loadId < latestLoadId;
@@ -664,6 +735,8 @@ function resetLoad() {
   activeLoadId = null;
   bufferView = null;
   liveRestore = null;
+  versionCheck = null;
+  exportInfo = null; // 新しいロードが始まると Fusion 側のエクスポートも中止される
   receivedCount = 0;
   statusCount = null;
   texts = { loading: "", done: "", error: "" };
@@ -720,6 +793,7 @@ function onAddNodes(d) {
         setTabStop(e.row);
       }
     }
+    if (added.some((e) => e.node.outdated)) refreshOutdated(view);
     ensureTabStop();
     updateMessage();
   }
@@ -766,6 +840,33 @@ function onDone(d) {
   updateMessage();
 }
 
+// バージョン情報（fileKey 単位）の反映
+function onPatchNodes(d) {
+  if (isStale(d)) return;
+  const patches = d.patches;
+  if (patches && typeof patches === "object") {
+    const v = bufferView || view;
+    for (const e of v.entries.values()) {
+      const p = e.node.fileKey ? patches[e.node.fileKey] : null;
+      if (!p) continue;
+      e.node.latestVersionNumber = p.latestVersionNumber;
+      e.node.outdated = p.outdated;
+      e.row.classList.toggle("is-outdated", !!p.outdated);
+    }
+    refreshOutdated(v);
+  }
+  if (typeof d.checked === "number" && typeof d.total === "number") {
+    versionCheck = { checked: d.checked, total: d.total };
+  }
+  renderStatus();
+}
+
+function onExportStatus(d) {
+  if (d.state === "cancel") exportInfo = null;
+  else exportInfo = { state: d.state, text: typeof d.text === "string" ? d.text : "" };
+  renderStatus();
+}
+
 function onThumbs(d) {
   const data = d && d.data;
   if (!data || typeof data !== "object") return;
@@ -787,6 +888,8 @@ const handlers = {
   status: onStatus,
   done: onDone,
   thumbs: onThumbs,
+  patchNodes: onPatchNodes,
+  exportStatus: onExportStatus,
 };
 
 window.fusionJavaScriptHandler = {
@@ -895,8 +998,13 @@ toolbarEl.addEventListener("mousemove", (e) => {
 toolbarEl.addEventListener("click", (e) => {
   const btn = e.target.closest(".tv-btn");
   if (!btn) return;
+  const wasExportOpen = !exportMenuEl.hidden;
   hidePopups();
   switch (btn.dataset.cmd) {
+    case "export":
+      // 開いている時に押したら閉じるだけ
+      if (!wasExportOpen) showExportMenu();
+      break;
     case "expandAll":
       setAllOpen(true);
       break;
@@ -925,9 +1033,19 @@ searchEl.addEventListener("keydown", (e) => {
   applySearch("");
 });
 
+exportMenuEl.addEventListener("contextmenu", (e) => e.preventDefault());
+exportMenuEl.addEventListener("click", (e) => {
+  const item = e.target.closest(".ctx-item");
+  if (!item) return;
+  hideExportMenu();
+  requestExport(item.dataset.format);
+});
+
 document.addEventListener("mousedown", (e) => {
   hideTooltip();
   if (!ctxMenuEl.contains(e.target)) hideContextMenu();
+  // エクスポートボタン自体のクリックはトグルとして click 側で処理する
+  if (!exportMenuEl.contains(e.target) && !exportBtnEl.contains(e.target)) hideExportMenu();
 });
 document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
@@ -1012,8 +1130,10 @@ function devSampleNodes() {
   const P = "fab fa-fort-awesome";
   const D3 = "fas fa-dice-d6";
   const D2 = "fas fa-drafting-compass";
+  // キャッシュ上は Shaft(k4) のみバージョンずれ（ライブ後は patchNodes で Bolt(k6) も）
   const f = (id, parentId, text, kind, key, extra) => ({
-    id, parentId, text, kind, icon: kind === "f2d" ? D2 : D3, fileId: "v-" + key, fileKey: key, thumbKey: null, extra: !!extra,
+    id, parentId, text, kind, icon: kind === "f2d" ? D2 : D3, fileId: "v-" + key, fileKey: key, thumbKey: null,
+    versionNumber: 1, latestVersionNumber: null, outdated: key === "k4" ? true : null, extra: !!extra,
   });
   return [
     { id: -1, parentId: null, text: "-- プロジェクト名:サンプル --", kind: "project", icon: P, fileId: null, fileKey: null, thumbKey: "k1" },
@@ -1088,6 +1208,17 @@ function devRunLoad() {
     devPost("status", { loadId, state: "done", text: `読み込み完了 ${sent}件`, count: sent });
     devPost("done", { loadId });
   }, doneAt);
+  const verKeys = ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"];
+  const outdatedKeys = new Set(["k4", "k6"]);
+  verKeys.forEach((k, i) => {
+    devSchedule(() => {
+      const patches = { [k]: { latestVersionNumber: outdatedKeys.has(k) ? 3 : 1, outdated: outdatedKeys.has(k) } };
+      devPost("patchNodes", { loadId, patches, checked: i + 1, total: verKeys.length });
+      if (i === verKeys.length - 1) {
+        devPost("status", { loadId, state: "done", text: `${sent} 件 (最新でない参照: 2 件)`, count: sent });
+      }
+    }, doneAt + 200 * (i + 1));
+  });
   devSchedule(() => devPost("thumbs", { data: devThumbs(["k1", "k2", "k3"]) }), doneAt + 300);
   devSchedule(() => devPost("thumbs", { data: devThumbs(["k4", "k5", "k6", "k7", "k8"]) }), doneAt + 1500);
 }
@@ -1101,6 +1232,24 @@ function devFusionSendData(action, data) {
     case "reload":
       setTimeout(() => dev.active && devRunLoad(), 50);
       return Promise.resolve("");
+    case "export": {
+      // 疑似エクスポート（?exportError=1 で失敗させる）
+      let format = "csv";
+      try {
+        format = JSON.parse(data).format || format;
+      } catch (err) {
+        /* ignore */
+      }
+      const total = 8;
+      for (let i = 1; i <= total; i++) {
+        devSchedule(() => devPost("exportStatus", { state: "running", text: `エクスポート中... (${i}/${total})`, done: i, total }), 400 + 150 * i);
+      }
+      devSchedule(() => {
+        if (devParam("exportError")) devPost("exportStatus", { state: "error", text: "エクスポートに失敗しました: (dev)" });
+        else devPost("exportStatus", { state: "done", text: `出力しました: C:\\dev\\Assy_DocumentTree.${format}`, done: total, total });
+      }, 400 + 150 * (total + 1));
+      return Promise.resolve("");
+    }
     case "getTooltip":
       return new Promise((resolve) => {
         setTimeout(() => {

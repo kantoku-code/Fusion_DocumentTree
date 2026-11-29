@@ -1,3 +1,6 @@
+"""
+アドイン全体で共有するグローバル設定 (ID・名称・UI配置・メッセージ)
+"""
 # Application Global Variables
 # This module serves as a way to share variables across different
 # modules (global variables).
@@ -43,4 +46,10 @@ MESSAGES = {
     "ProjectNamePrefix": "-- プロジェクト名:{} --",
     "Loading": "読み込み中... ({})",
     "LoadDone": "{} 件",
+    "LoadDoneOutdated": "{} 件 (最新でない参照: {} 件)",
+    "ExportTitle": "エクスポート",
+    "ExportNotReady": "読み込みが完了してからエクスポートしてください",
+    "Exporting": "エクスポート中... ({}/{})",
+    "ExportDone": "出力しました: {}",
+    "ExportError": "エクスポートに失敗しました: {}",
 }

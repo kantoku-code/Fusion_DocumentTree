@@ -26,7 +26,7 @@ def add_handler(
     *,
     name: str = None,
     local_handlers: list = None,
-):
+) -> adsk.core.EventHandler:
     """Adds an event handler to the specified event.
 
     Arguments:
@@ -53,7 +53,7 @@ def add_handler(
     return handler
 
 
-def clear_handlers():
+def clear_handlers() -> None:
     """Clears the global list of handlers."""
     global _handlers
     _handlers = []
@@ -65,13 +65,19 @@ def _create_handler(
     event: adsk.core.Event,
     name: str = None,
     local_handlers: list = None,
-):
+) -> adsk.core.EventHandler:
+    """
+    ハンドラを生成し、保持用リストに追加する
+    """
     handler = _define_handler(handler_type, callback, name)()
     (local_handlers if local_handlers is not None else _handlers).append(handler)
     return handler
 
 
-def _define_handler(handler_type, callback, name: str = None):
+def _define_handler(handler_type: type, callback: Callable, name: str = None) -> type:
+    """
+    callback を呼び出すハンドラクラスを定義して返す (例外は handle_error で処理)
+    """
     name = name or handler_type.__name__
 
     class Handler(handler_type):

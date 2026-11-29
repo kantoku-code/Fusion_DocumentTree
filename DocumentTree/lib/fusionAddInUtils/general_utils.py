@@ -24,7 +24,7 @@ except:
     DEBUG = False
 
 
-def log(message: str, level: adsk.core.LogLevels = adsk.core.LogLevels.InfoLogLevel, force_console: bool = False):
+def log(message: str, level: adsk.core.LogLevels = adsk.core.LogLevels.InfoLogLevel, force_console: bool = False) -> None:
     """Utility function to easily handle logging in your app.
 
     Arguments:
@@ -46,7 +46,7 @@ def log(message: str, level: adsk.core.LogLevels = adsk.core.LogLevels.InfoLogLe
         app.log(message, level, log_type)
 
 
-def handle_error(name: str, show_message_box: bool = False):
+def handle_error(name: str, show_message_box: bool = False) -> None:
     """Utility function to simplify error handling.
 
     Arguments:

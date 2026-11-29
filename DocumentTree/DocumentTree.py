@@ -3,7 +3,10 @@ from . import commands
 from .lib import fusionAddInUtils as futil
 
 
-def run(context):
+def run(context: dict) -> None:
+    """
+    アドイン開始時にFusionから呼ばれる
+    """
     try:
         # This will run the start function in each of your commands as defined in commands/__init__.py
         commands.start()
@@ -12,7 +15,10 @@ def run(context):
         futil.handle_error("run")
 
 
-def stop(context):
+def stop(context: dict) -> None:
+    """
+    アドイン停止時にFusionから呼ばれる
+    """
     try:
         # Remove all of the event handlers your app has created
         futil.clear_handlers()

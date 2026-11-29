@@ -7,11 +7,12 @@ import os
 import tempfile
 import time
 import traceback
+from typing import Any
 
 from ...lib import fusionAddInUtils as futil
 
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: ノードにバージョン情報を追加
 MAX_CACHE_FILES = 200
 
 _DEFAULT_SETTINGS = {
@@ -30,19 +31,28 @@ def _getBaseDir() -> str:
 
 
 def _getCacheDir() -> str:
+    """
+    キャッシュ保存先フォルダ
+    """
     return os.path.join(_getBaseDir(), "cache")
 
 
 def _getCachePath(activeId: str) -> str:
+    """
+    activeId に対応するキャッシュファイルのパス
+    """
     name = hashlib.sha1(activeId.encode("utf-8")).hexdigest()
     return os.path.join(_getCacheDir(), f"{name}.json")
 
 
 def _getSettingsPath() -> str:
+    """
+    設定ファイル (setting.json) のパス
+    """
     return os.path.join(_getBaseDir(), "setting.json")
 
 
-def _writeJson(path: str, data) -> None:
+def _writeJson(path: str, data: Any) -> None:
     """
     一時ファイルに書いてから置き換える
     """
@@ -55,7 +65,7 @@ def _writeJson(path: str, data) -> None:
 
 # ***** ツリーキャッシュ *****
 
-def loadTree(activeId: str):
+def loadTree(activeId: str) -> list | None:
     """
     キャッシュからノードリストを読み込む
 
@@ -148,7 +158,7 @@ def _pruneCache() -> None:
 
 # ***** 設定 *****
 
-def normalizeSettings(data) -> dict:
+def normalizeSettings(data: Any) -> dict:
     """
     デフォルトとマージし、不正な値はデフォルトに戻した設定を返す
     """
@@ -176,7 +186,7 @@ def loadSettings() -> dict:
         return dict(_DEFAULT_SETTINGS)
 
 
-def saveSettings(data) -> None:
+def saveSettings(data: Any) -> None:
     """
     既存の設定に data をマージし、検証して setting.json に保存する
     """
