@@ -65,6 +65,8 @@ palette_handlers = []
 
 # 段階的ロード用
 LOAD_STEP_BUDGET = 0.03
+LOAD_STEP_RETRY_COUNT = 20      # loadStep発火失敗時の再試行回数
+LOAD_STEP_RETRY_INTERVAL = 0.1  # 再試行間隔(秒)
 _loadId = 0             # ロードの世代番号 (古いロードのstepは無視する)
 _isLoading = False
 _loadActiveId = None    # ロード中/最後にロードしたアクティブDataFile.id
@@ -356,7 +358,26 @@ def _fire_start_load(force: bool):
 
 def _fire_load_step(loadId: int) -> bool:
     eventArgs = {"action": "loadStep", "loadId": loadId}
-    return app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs))
+    info = json.dumps(eventArgs)
+    if app.fireCustomEvent(_myCustomEventId, info):
+        return True
+
+    # 失敗時は別スレッドで再試行する
+    def retry():
+        # 注意: このスレッドからは fireCustomEvent 以外のFusion APIを呼ばないこと
+        for _ in range(LOAD_STEP_RETRY_COUNT):
+            time.sleep(LOAD_STEP_RETRY_INTERVAL)
+            if loadId != _loadId:
+                return
+            try:
+                if app.fireCustomEvent(_myCustomEventId, info):
+                    return
+            except Exception:
+                break
+        print(f"Failed to fire loadStep event. (loadId: {loadId})")
+
+    threading.Thread(target=retry, daemon=True).start()
+    return True
 
 
 def command_destroy(args: adsk.core.CommandEventArgs):
