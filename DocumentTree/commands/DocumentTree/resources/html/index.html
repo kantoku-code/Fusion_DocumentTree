@@ -1,46 +1,95 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="ja" data-theme="light">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>JSON TreeView</title>
-    <link rel="stylesheet" href="treeview.css">
+    <title>Document Tree</title>
 
     <!-- CDN -->
-    <!-- <link rel="stylesheet" href="https://use.fontawesome.com/releases/v5.15.4/css/all.css"> -->
-    <!-- <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/7.0.1/css/all.min.css" rel="stylesheet"> -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css">
-
+    <link rel="stylesheet" href="treeview.css">
 </head>
 
 <body>
-    <div class="container">
-        <div class="controls">
-            <input type="text" class="search-box" placeholder="ノードを検索..." id="searchInput">
-            <div class="button-group">
-                <button class="btn" id="expandAll">全て展開</button>
-                <button class="btn" id="collapseAll">全て折りたたむ</button>
+    <div class="tv-toolbar">
+        <input type="search" id="search" class="tv-search" placeholder="検索 (* ? 使用可)" autocomplete="off"
+            aria-label="検索">
+        <button type="button" class="tv-btn" data-cmd="expandAll" data-tooltip="全て展開" aria-label="全て展開">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M4 3h8M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" />
+                <path d="M4 13h8" fill="none" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+        </button>
+        <button type="button" class="tv-btn" data-cmd="collapseAll" data-tooltip="全て折りたたむ" aria-label="全て折りたたむ">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M4 3h8M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.2" />
+                <path d="M4 13h8" fill="none" stroke="currentColor" stroke-width="1.2" />
+            </svg>
+        </button>
+        <button type="button" class="tv-btn" data-cmd="reload" data-tooltip="再読み込み" aria-label="再読み込み">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.6-3.7" fill="none" stroke="currentColor" stroke-width="1.2"
+                    stroke-linecap="round" />
+                <path d="M12.2 1.8v3h-3" fill="none" stroke="currentColor" stroke-width="1.2"
+                    stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+        </button>
+        <button type="button" class="tv-btn" data-cmd="settings" data-tooltip="設定" aria-label="設定">
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path
+                    d="M6.9 1.5h2.2l.4 1.8 1.1.5 1.6-1 1.5 1.5-1 1.6.5 1.1 1.8.4v2.2l-1.8.4-.5 1.1 1 1.6-1.5 1.5-1.6-1-1.1.5-.4 1.8H6.9l-.4-1.8-1.1-.5-1.6 1-1.5-1.5 1-1.6-.5-1.1-1.8-.4V6.9l1.8-.4.5-1.1-1-1.6 1.5-1.5 1.6 1 1.1-.5z"
+                    fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round" />
+                <circle cx="8" cy="8" r="2" fill="none" stroke="currentColor" stroke-width="1.1" />
+            </svg>
+        </button>
+    </div>
+
+    <div class="tv-wrap">
+        <div id="tree" class="tv"></div>
+        <div id="tree-message" class="tv-message">
+            <span class="tv-spinner"></span>
+            <span class="tv-message-text">データを取得中...</span>
+        </div>
+    </div>
+
+    <div id="status" class="tv-status" role="status">
+        <span class="tv-spinner"></span>
+        <span class="tv-status-text">Fusion に接続中...</span>
+    </div>
+
+    <div id="ctx-menu" class="ctx-menu" hidden>
+        <div class="ctx-item" data-action="open">ファイルを開く</div>
+        <div class="ctx-item" data-action="expand">展開</div>
+        <div class="ctx-item" data-action="collapse">折りたたむ</div>
+    </div>
+
+    <div id="tooltip" class="tooltip" hidden>
+        <img class="tooltip-image" alt="" hidden>
+        <div class="tooltip-text"></div>
+    </div>
+
+    <div id="settings" class="settings" hidden>
+        <div class="settings-backdrop"></div>
+        <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+            <div class="settings-header">
+                <span id="settings-title" class="settings-title">設定</span>
+                <button type="button" class="settings-close" aria-label="閉じる">
+                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                        <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.2" />
+                    </svg>
+                </button>
+            </div>
+            <div class="settings-body">
+                <div class="settings-row">
+                    <label for="setting-theme" class="settings-label">カラーテーマ</label>
+                    <select id="setting-theme" class="settings-select">
+                        <option value="light">ライト</option>
+                        <option value="dark">ダーク</option>
+                    </select>
+                </div>
             </div>
         </div>
-    </div>
-    <div id="treeContainer">
-        <div class="loading">
-            <div class="spinner"></div>
-            <p>データを取得中...</p>
-        </div>
-    </div>
-
-    <div class="context-menu" id="contextMenu">
-
-        <div class="context-menu-item" id="menuOpen">ファイルを開く</div>
-        <div class="context-menu-item" id="menuExpand">展開</div>
-        <div class="context-menu-item" id="menuCollapse">折りたたむ</div>
-    </div>
-
-    <div class="tooltip" id="tooltip">
-        <img class="tooltip-image" id="tooltipImage" alt="">
-        <div class="tooltip-text" id="tooltipText"></div>
     </div>
 
     <script src="treeview.js"></script>

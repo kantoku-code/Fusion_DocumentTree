@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+import time
 import traceback
 
 import adsk.core
@@ -7,6 +9,7 @@ import adsk.core
 from ... import config
 from ...lib import fusionAddInUtils as futil
 from .DataFileContainer import DataFileContainer
+from . import TreeStore
 
 app = adsk.core.Application.get()
 ui = app.userInterface
@@ -54,13 +57,26 @@ ICON_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resource
 # they are not released and garbage collected.
 local_handlers = []
 
-_dataContainer = None
-_isLoading = False
-_reloadRequested = False
+_dataContainer: DataFileContainer = None
 _myCustomEventId = "MyCustomEventId"
 _customEvent: adsk.core.CustomEvent = None
 _customEventHandler: adsk.core.CustomEventHandler = None
 palette_handlers = []
+
+# 段階的ロード用
+LOAD_STEP_BUDGET = 0.03
+_loadId = 0             # ロードの世代番号 (古いロードのstepは無視する)
+_isLoading = False
+_loadActiveId = None    # ロード中/最後にロードしたアクティブDataFile.id
+
+# サムネイル非同期取得用
+THUMB_POLL_INTERVAL = 0.2
+THUMB_TIMEOUT = 60
+_thumbFutures = {}  # {fileKey: DataObjectFuture}
+_thumbGeneration = 0
+_thumbStopEvent: threading.Event = None
+_thumbThread: threading.Thread = None
+_thumbStartTime = 0
 
 
 # Executed when add-in is run.
@@ -106,6 +122,11 @@ def start():
 
 # Executed when add-in is stopped.
 def stop():
+    # ロード停止
+    global _loadId, _isLoading
+    _loadId += 1
+    _isLoading = False
+
     # Get the various UI elements for this command
     workspace = ui.workspaces.itemById(WORKSPACE_ID)
     panel = workspace.toolbarPanels.itemById(PANEL_ID)
@@ -124,6 +145,9 @@ def stop():
     # Delete the Palette
     if palette:
         palette.deleteMe()
+
+    # サムネイルのポーリング停止 (CustomEvent解除前にスレッド終了を待つ)
+    _stop_thumbnail_polling(wait=True)
 
     # Unregister CustomEvent
     global _myCustomEventId
@@ -154,8 +178,18 @@ def command_execute(args: adsk.core.CommandEventArgs):
     palettes = ui.palettes
     palette = palettes.itemById(PALETTE_ID)
 
-    if palette:
-        palette.deleteMe()
+    # 既存パレットは再利用する (表示するだけ)
+    if palette and palette.isValid:
+        palette.isVisible = True
+
+        # アクティブファイルが前回のロードと異なる場合のみ読み込む
+        activeId = _get_active_file_id()
+        if activeId != _loadActiveId:
+            _fire_start_load(False)
+        return
+
+    # 実行中のロードを止める (新しいパレットのhtmlLoadedで改めて開始する)
+    _cancel_load()
 
     palette = palettes.add(
         id=PALETTE_ID,
@@ -170,6 +204,7 @@ def command_execute(args: adsk.core.CommandEventArgs):
     )
     palette.isVisible = True
 
+    # 新しいパレット用のハンドラ (ロードはhtmlLoadedで開始する)
     global palette_handlers
     palette_handlers = []
     futil.add_handler(palette.closed, palette_closed, local_handlers=palette_handlers)
@@ -179,14 +214,10 @@ def command_execute(args: adsk.core.CommandEventArgs):
     if palette.dockingState == adsk.core.PaletteDockingStates.PaletteDockStateFloating:
         palette.dockingState = PALETTE_DOCKING
 
-    eventArgs = {"Value": 1}
-    app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs))
-
 
 def palette_closed(args: adsk.core.UserInterfaceGeneralEventArgs):
+    # 閉じる = 非表示のため、ハンドラは保持する
     futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
-    global palette_handlers
-    palette_handlers = []
 
 
 def palette_navigating(args: adsk.core.NavigationEventArgs):
@@ -196,58 +227,136 @@ def palette_navigating(args: adsk.core.NavigationEventArgs):
 def palette_incoming(html_args: adsk.core.HTMLEventArgs):
     futil.log(f"{CMD_NAME}: {html_args.firingEvent.name}")
 
-    global _dataContainer
     try:
-        if html_args.action == "htmlLoaded":
+        action = html_args.action
+        html_args.returnData = ""
+
+        if action == "htmlLoaded":
             futil.log(f"{CMD_NAME}: htmlLoaded received.")
-            # 起動時
-            # データを非同期で取得するためにCustomEventを発火
-            eventArgs = {"action": "loadData"}
-            if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
-                _send_error_to_palette("Error: Failed to fire loadData event.")
+            # 起動時 設定を返し、ロードはCustomEventで非同期に開始する
+            html_args.returnData = json.dumps({"settings": TreeStore.loadSettings()})
+            _fire_start_load(True)
 
-            # 即座に復帰する (JS側はこれを待たない)
-            html_args.returnData = ""
+        elif action == "reload":
+            # 再読み込み
+            _fire_start_load(True)
 
-        elif html_args.action == "open_active":
+        elif action == "open_active":
             # オープン時
-            if _dataContainer is None:
-                return
-
-            data = json.loads(html_args.data)
-
-            datafile: adsk.core.DataFile = _dataContainer.getDataFile(int(data["id"]))
-
+            # キャッシュ表示のノードは古いバージョンを開かないよう最新版を取得する
+            datafile = _resolve_data_file(html_args.data, latest=True)
             if not datafile:
                 return
 
             execOpenDataFiles([datafile])
-    except Exception as e:
+
+        elif action == "getTooltip":
+            # ツールチップ取得 (オンデマンド)
+            id, fileId = _parse_node_ref(html_args.data)
+            html_args.returnData = _get_container().getTooltip(id, fileId)
+
+        elif action == "saveSettings":
+            TreeStore.saveSettings(json.loads(html_args.data))
+
+    except Exception:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
-        if html_args.action == "htmlLoaded":
-            _send_error_to_palette(f"Error: {e}")
+
+
+def _parse_node_ref(data: str):
+    """
+    {"id": int, "fileId": str|null} の解析
+
+    :return: (id, fileId)
+    """
+    obj = json.loads(data)
+    if not isinstance(obj, dict):
+        return None, None
+
+    id = obj.get("id")
+    try:
+        id = int(id)
+    except Exception:
+        id = None
+
+    fileId = obj.get("fileId")
+    if not isinstance(fileId, str) or not fileId:
+        fileId = None
+
+    return id, fileId
+
+
+def _resolve_data_file(data: str, latest: bool = False) -> adsk.core.DataFile:
+    id, fileId = _parse_node_ref(data)
+    return _get_container().resolveDataFile(id, fileId, latest)
+
+
+def _get_container() -> DataFileContainer:
+    global _dataContainer
+    if _dataContainer is None:
+        _dataContainer = DataFileContainer()
+    return _dataContainer
+
+
+def _get_palette() -> adsk.core.Palette:
+    palette = ui.palettes.itemById(PALETTE_ID)
+    if not palette or not palette.isValid:
+        return None
+    return palette
+
+
+def _get_active_file_id():
+    """
+    アクティブドキュメントのDataFile.id (未保存などで無い場合はNone)
+    """
+    try:
+        doc = app.activeDocument
+        if not doc:
+            return None
+        dataFile = doc.dataFile
+        if not dataFile:
+            return None
+        return dataFile.id
+    except Exception:
+        return None
+
+
+def _send_to_palette(palette: adsk.core.Palette, action: str, data: dict):
+    palette.sendInfoToHTML(action, json.dumps(data))
+
+
+def _send_status(palette: adsk.core.Palette, loadId: int, state: str, text: str, count: int = 0):
+    _send_to_palette(
+        palette,
+        "status",
+        {
+            "loadId": loadId,
+            "state": state,
+            "text": text,
+            "count": count,
+        },
+    )
 
 
 def _send_error_to_palette(msg: str):
     try:
-        palette = ui.palettes.itemById(PALETTE_ID)
+        palette = _get_palette()
         if not palette:
             return
 
-        palette.sendInfoToHTML(
-            "send",
-            json.dumps(
-                {
-                    "data": {
-                        "id": -1,
-                        "text": msg,
-                        "icon": "fas fa-exclamation-triangle",
-                    }
-                }
-            ),
-        )
+        _send_status(palette, _loadId, "error", msg)
     except Exception:
         futil.log("Failed to send error:\n{}".format(traceback.format_exc()))
+
+
+def _fire_start_load(force: bool):
+    eventArgs = {"action": "startLoad", "force": force}
+    if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
+        _send_error_to_palette("Error: Failed to fire startLoad event.")
+
+
+def _fire_load_step(loadId: int) -> bool:
+    eventArgs = {"action": "loadStep", "loadId": loadId}
+    return app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs))
 
 
 def command_destroy(args: adsk.core.CommandEventArgs):
@@ -262,46 +371,277 @@ class MyCustomEventHandle(adsk.core.CustomEventHandler):
         super().__init__()
 
     def notify(self, args):
-        global _dataContainer, _isLoading, _reloadRequested
         try:
-            futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
-
             if not args.additionalInfo:
                 return
 
             eventArgs = json.loads(args.additionalInfo)
-            if eventArgs.get("action") == "loadData":
-                # 読み込み中の再入は、完了後に再読み込みする
-                if _isLoading:
-                    _reloadRequested = True
-                    futil.log("Loading in progress. Reload requested.")
-                    return
+            action = eventArgs.get("action")
 
-                futil.log("Start loading data...")
-                _isLoading = True
-                try:
-                    container = DataFileContainer()
-                    container.load()
-                    _dataContainer = container
+            # 高頻度のためログは出さない
+            if action == "pollThumbnails":
+                _poll_thumbnails(eventArgs.get("generation"))
+                return
 
-                    palette = ui.palettes.itemById(PALETTE_ID)
-                    if palette:
-                        palette.sendInfoToHTML("send", json.dumps({"data": container.getJson()}))
-                        futil.log("Data sent to palette.")
-                except Exception as e:
-                    futil.log("Failed:\n{}".format(traceback.format_exc()))
-                    _send_error_to_palette(f"Error: {e}")
-                finally:
-                    _isLoading = False
+            if action == "loadStep":
+                _load_step(eventArgs.get("loadId"))
+                return
 
-                if _reloadRequested:
-                    _reloadRequested = False
-                    futil.log("Reloading data...")
-                    app.fireCustomEvent(_myCustomEventId, json.dumps({"action": "loadData"}))
-
+            futil.log(f"{CMD_NAME}: {args.firingEvent.name}")
             futil.log(f"Custom Event Info: {args.additionalInfo}")
+
+            if action == "startLoad":
+                _start_load(bool(eventArgs.get("force")))
         except Exception:
             futil.log("Failed:\n{}".format(traceback.format_exc()))
+
+
+def _start_load(force: bool):
+    """
+    ロード開始
+    キャッシュがあれば先に表示し(buffer)、無ければ空のツリーに順次表示する(live)
+
+    :param force: Falseの場合、同じファイルのロード中なら何もしない
+    """
+    global _loadId, _isLoading, _loadActiveId, _dataContainer
+
+    palette = _get_palette()
+    if not palette:
+        return
+
+    activeId = _get_active_file_id()
+    if not force and _isLoading and activeId == _loadActiveId:
+        futil.log("Loading in progress. Skip startLoad.")
+        return
+
+    _loadId += 1
+    loadId = _loadId
+
+    # 前回のサムネイル取得を破棄
+    _stop_thumbnail_polling()
+
+    futil.log(f"Start loading data... (loadId: {loadId})")
+    _dataContainer = DataFileContainer()
+    _isLoading = True
+    _loadActiveId = activeId
+
+    try:
+        mode = "live"
+        nodes = TreeStore.loadTree(activeId) if activeId else None
+        if nodes:
+            _send_to_palette(
+                palette,
+                "tree",
+                {
+                    "loadId": loadId,
+                    "source": "cache",
+                    "nodes": nodes,
+                },
+            )
+            mode = "buffer"
+            futil.log(f"Tree sent from cache. ({len(nodes)} nodes)")
+
+        _send_to_palette(palette, "begin", {"loadId": loadId, "mode": mode})
+        _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(0), 0)
+
+        if not _fire_load_step(loadId):
+            raise Exception("Failed to fire loadStep event.")
+    except Exception as e:
+        futil.log("Failed:\n{}".format(traceback.format_exc()))
+        _abort_load(f"Error: {e}")
+
+
+def _abort_load(msg: str = ""):
+    """
+    ロードの中止 (次回のボタン押下で再読み込みされるようにする)
+    """
+    global _isLoading, _loadActiveId
+    _isLoading = False
+    _loadActiveId = None
+    if msg:
+        _send_error_to_palette(msg)
+
+
+def _cancel_load():
+    """
+    実行中のロードとサムネイル取得を止める
+    """
+    global _loadId
+    _loadId += 1
+    _stop_thumbnail_polling()
+    _abort_load()
+
+
+def _load_step(loadId):
+    """
+    ロードを1ステップ進める (メインスレッドで実行)
+    """
+    global _isLoading
+
+    # 古いロードのstepは無視
+    if loadId != _loadId or not _isLoading:
+        return
+
+    palette = _get_palette()
+    if not palette:
+        futil.log("Palette not found. Load stopped.")
+        _abort_load()
+        return
+
+    container = _dataContainer
+    try:
+        nodes, done = container.step(LOAD_STEP_BUDGET)
+        count = container.fileNodeCount
+
+        if len(nodes) > 0:
+            _send_to_palette(palette, "addNodes", {"loadId": loadId, "nodes": nodes})
+
+        if not done:
+            _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(count), count)
+            if not _fire_load_step(loadId):
+                raise Exception("Failed to fire loadStep event.")
+            return
+
+        # 完了
+        if container.errorMessage:
+            _abort_load(container.errorMessage)
+            return
+
+        if len(container.getNodes()) < 1:
+            _abort_load(config.MESSAGES["NoDataError"])
+            return
+
+        _isLoading = False
+        _send_status(palette, loadId, "done", config.MESSAGES["LoadDone"].format(count), count)
+        _send_to_palette(palette, "done", {"loadId": loadId})
+        futil.log("Data sent to palette.")
+
+        TreeStore.saveTree(container.activeId, container.getNodes())
+
+        # ツリー送信後にサムネイル取得を開始
+        try:
+            _start_thumbnail_polling(container)
+        except Exception:
+            futil.log("Failed to start thumbnails:\n{}".format(traceback.format_exc()))
+    except Exception as e:
+        futil.log("Failed:\n{}".format(traceback.format_exc()))
+        _abort_load(f"Error: {e}")
+
+
+def _start_thumbnail_polling(container: DataFileContainer):
+    """
+    サムネイルFutureを一括発行し、ポーリングスレッドを開始する
+    """
+    global _thumbFutures, _thumbStopEvent, _thumbStartTime, _thumbThread
+
+    _stop_thumbnail_polling()
+
+    futures = container.requestThumbnails()
+    if len(futures) < 1:
+        return
+
+    _thumbFutures = futures
+    _thumbStartTime = time.time()
+
+    generation = _thumbGeneration
+    stopEvent = threading.Event()
+    _thumbStopEvent = stopEvent
+
+    def worker():
+        # 注意: このスレッドからは fireCustomEvent 以外のFusion APIを呼ばないこと
+        info = json.dumps({"action": "pollThumbnails", "generation": generation})
+        limit = time.time() + THUMB_TIMEOUT + 5
+        while not stopEvent.wait(THUMB_POLL_INTERVAL):
+            if time.time() > limit:
+                break
+            try:
+                app.fireCustomEvent(_myCustomEventId, info)
+            except Exception:
+                break
+
+    thread = threading.Thread(target=worker, daemon=True)
+    _thumbThread = thread
+    thread.start()
+
+
+def _stop_thumbnail_polling(wait: bool = False):
+    """
+    ポーリングスレッドを停止し、Futureを破棄する
+
+    :param wait: Trueの場合スレッドの終了を待つ (アドイン停止時用)
+    """
+    global _thumbFutures, _thumbStopEvent, _thumbGeneration, _thumbThread
+
+    _thumbGeneration += 1
+    if _thumbStopEvent:
+        _thumbStopEvent.set()
+    _thumbStopEvent = None
+    _thumbFutures = {}
+
+    if wait and _thumbThread and _thumbThread.is_alive():
+        _thumbThread.join(timeout=1.0)
+    _thumbThread = None
+
+
+def _poll_thumbnails(generation):
+    """
+    サムネイルFutureの状態確認 (メインスレッドで実行)
+    完了分をまとめてパレットへ送る
+    """
+    global _thumbFutures
+
+    # 古い世代のイベントは無視
+    if generation != _thumbGeneration:
+        return
+
+    if len(_thumbFutures) < 1:
+        _stop_thumbnail_polling()
+        return
+
+    palette = _get_palette()
+    if not palette:
+        _stop_thumbnail_polling()
+        return
+
+    results = {}
+    remaining = {}
+    future: adsk.core.DataObjectFuture
+    for fileKey, future in _thumbFutures.items():
+        try:
+            state = future.state
+        except Exception:
+            continue
+
+        if state == adsk.core.FutureStates.ProcessingFutureState:
+            remaining[fileKey] = future
+            continue
+
+        if state == adsk.core.FutureStates.FinishedFutureState:
+            thumbnail = ""
+            try:
+                thumbnail = future.dataObject.getAsBase64String()
+            except Exception:
+                thumbnail = ""
+
+            if thumbnail:
+                results[fileKey] = thumbnail
+
+        # 失敗したものは破棄
+
+    _thumbFutures = remaining
+
+    if len(results) > 0:
+        try:
+            _send_to_palette(palette, "thumbs", {"data": results})
+        except Exception:
+            futil.log("Failed to send thumbnails:\n{}".format(traceback.format_exc()))
+
+    if len(remaining) < 1:
+        futil.log(f"Thumbnails completed. ({time.time() - _thumbStartTime:.3f}s)")
+        _stop_thumbnail_polling()
+    elif time.time() - _thumbStartTime > THUMB_TIMEOUT:
+        futil.log(f"Thumbnails timeout. remaining: {len(remaining)}")
+        _stop_thumbnail_polling()
 
 
 # ファイルを開く

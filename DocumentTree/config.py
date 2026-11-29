@@ -40,5 +40,7 @@ MESSAGES = {
     "OfflineError": "オフラインモードではチェック出来ません!!",
     "NoDataError": "関連ドキュメントは有りません!",
     "UnknownUser": "?????",
-    "ProjectNamePrefix": "-- プロジェクト名:{} --"
+    "ProjectNamePrefix": "-- プロジェクト名:{} --",
+    "Loading": "読み込み中... ({})",
+    "LoadDone": "{} 件",
 }

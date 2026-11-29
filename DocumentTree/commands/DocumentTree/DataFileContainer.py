@@ -2,73 +2,426 @@
 import adsk.core
 import adsk.fusion
 import time
+import traceback
+from collections import deque
 from ... import config
+from ...lib import fusionAddInUtils as futil
+
+
+# 対象拡張子
+TARGET_FILE_EXTENSIONS = ("f3d",)
+DRAW_FILE_EXTENSIONS = ("f2d",)
+
+# ロードのフェーズ
+PHASE_INIT = 0
+PHASE_UP = 1     # 親方向の探索 (ルート探し)
+PHASE_TREE = 2   # 子方向の展開 (主キュー → 低優先キュー)
+PHASE_DONE = 3
+
+# アイコン (Font Awesome 5)
+ICON_PROJECT = "fab fa-fort-awesome"
+ICON_F3D = "fas fa-dice-d6"
+ICON_F2D = "fas fa-drafting-compass"
+ICON_FILE = "fas fa-file"
 
 
 class DataFileContainer:
+    """
+    段階的ローダー
+    step() を繰り返し呼び出してツリーのノードを少しずつ生成する。
+    1回の step で通信が発生するタスクは最大1つ。
+    """
+
     def __init__(self):
-        self.treeJson = None
-        self.datas = {}
         self.idNumber = 0
-        self._last_do_events_time = 0
-
-
-    def load(self):
-        """
-        データの取得
-        """
-        app: adsk.core.Application = adsk.core.Application.get()
-
-        self.treeJson = None
+        self.projectNumber = 0
+        # ノードID -> DataFile
         self.datas = {}
-        self.idNumber = 0
+        # ノードID -> fileId (versionId)
+        self._fileIds = {}
+        # 生成済みノード (親が先に来る順)
+        self._allNodes = []
+        # step中に生成されたノードの受け皿
+        self._newNodes = None
 
+        # エラーメッセージ (空でなければエラー終了)
+        self.errorMessage = ""
+        # アクティブなDataFile.id
+        self.activeId = None
+
+        # タスクキュー
+        self._phase = PHASE_INIT
+        self._upQueue = deque()     # ("up", df)
+        self._mainQueue = deque()   # ("down", df, nodeId, ancestorIds)
+        self._lowQueue = deque()    # ("draw", df, nodeId)
+        # up探索済みのDataFile.id
+        self._visitedIds = set()
+        # ルートDataFileリスト
+        self._roots = []
+
+        self._startTime = None
+        self._initCaches()
+
+
+    def _initCaches(self):
+        """
+        ロード1回分のキャッシュ・計測値の初期化
+        """
+        # versionId -> 参照リストのキャッシュ
+        self._parentRefCache = {}
+        self._childRefCache = {}
+        # fileKey -> DataFile (サムネイル用 ユニークファイル)
+        self._fileByKey = {}
+        # fileKey -> ツールチップ文字列
+        self._tooltipCache = {}
+        # 計測値 name -> [累積時間, 呼び出し回数]
+        self._stats = {}
+
+
+    def _cacheKey(self, datafile: adsk.core.DataFile) -> str:
+        """
+        キャッシュ用キー (バージョン単位)
+        DataFile.idは全バージョン共通のため、versionIdを優先する
+        """
+        try:
+            key = datafile.versionId
+            if key:
+                return key
+        except Exception:
+            pass
+        return datafile.id
+
+
+    def _addStat(self, name: str, elapsed: float):
+        """
+        計測値の加算
+        """
+        stat = self._stats.setdefault(name, [0.0, 0])
+        stat[0] += elapsed
+        stat[1] += 1
+
+
+    def _logStats(self):
+        """
+        計測値のログ出力
+        """
+        lines = ["DataFileContainer load stats:"]
+        for name, (elapsed, count) in self._stats.items():
+            lines.append(f"  {name}: {elapsed:.3f}s ({count} calls)")
+        lines.append(f"  nodes: {self.idNumber}  unique files: {len(self._fileByKey)}")
+        futil.log("\n".join(lines))
+
+
+    @property
+    def isDone(self) -> bool:
+        return self._phase == PHASE_DONE
+
+
+    @property
+    def fileNodeCount(self) -> int:
+        """
+        ファイルノード数 (プロジェクトノードを除く)
+        """
+        return self.idNumber
+
+
+    def getNodes(self) -> list:
+        """
+        生成済みの全ノード (親が先に来る順)
+        """
+        return list(self._allNodes)
+
+
+    # ***** 段階的ロード *****
+
+    def step(self, budgetSec: float = 0.03):
+        """
+        ロードを少し進める
+        キャッシュに当たるタスクは予算内でまとめて処理し、
+        通信が発生するタスクは最大1つだけ処理する
+
+        :param budgetSec: キャッシュヒットタスクの処理時間の予算(秒)
+        :return: (新規ノードリスト, 完了したか)
+        :rtype: tuple
+        """
+        stepStart = time.perf_counter()
+        if self._startTime is None:
+            self._startTime = stepStart
+
+        newNodes = []
+        if self._phase == PHASE_DONE:
+            return newNodes, True
+
+        self._newNodes = newNodes
+        try:
+            if self._phase == PHASE_INIT:
+                self._begin()
+
+            usedNetwork = False
+            while self._phase != PHASE_DONE:
+                task = self._peekTask()
+                if task is None:
+                    wasUp = self._phase == PHASE_UP
+                    self._advancePhase()
+                    if wasUp:
+                        # ルート出力(parentProject取得)で通信の可能性があるため、ここで区切る
+                        break
+                    continue
+
+                if self._needsNetwork(task):
+                    if usedNetwork:
+                        break
+                    usedNetwork = True
+
+                self._popTask()
+                self._runTask(task)
+
+                # 通信タスクを処理した or 予算切れ
+                if usedNetwork or time.perf_counter() - stepStart > budgetSec:
+                    break
+        except Exception as e:
+            futil.log("DataFileContainer step Failed:\n{}".format(traceback.format_exc()))
+            self.errorMessage = f"Error: {e}"
+            self._phase = PHASE_DONE
+        finally:
+            self._newNodes = None
+            self._addStat("step", time.perf_counter() - stepStart)
+
+        done = self._phase == PHASE_DONE
+        if done:
+            self._addStat("load(total)", time.perf_counter() - self._startTime)
+            self._logStats()
+
+        return newNodes, done
+
+
+    def _begin(self):
+        """
+        ロード開始 (実行チェックと初期タスクの投入)
+        """
         msg = self.__checkExec__()
         if len(msg) > 0:
-            self.treeJson = {
-                "id": -1,
-                "text": msg,
-                "icon": "fas fa-exclamation-triangle",
-            }
+            self.errorMessage = msg
+            self._phase = PHASE_DONE
             return
 
+        app: adsk.core.Application = adsk.core.Application.get()
         dataFile: adsk.core.DataFile = app.activeDocument.dataFile
-        roots = self.__getRootDataFiles__(dataFile)
+        self.activeId = dataFile.id
+        self._upQueue.append(("up", dataFile))
+        self._phase = PHASE_UP
 
-        # トップレベル毎に関連ファイルの取得
-        lst = [self.__getAllChildrenReferences__(df) for df in roots]
 
-        # print(f"len(lst): {len(lst)}")
-        if len(lst) < 1:
+    def _peekTask(self):
+        """
+        次のタスクを取得 (取り出さない)
+        """
+        if self._phase == PHASE_UP:
+            return self._upQueue[0] if self._upQueue else None
+
+        if self._phase == PHASE_TREE:
+            # ツリー構造を先に、図面は後から
+            if self._mainQueue:
+                return self._mainQueue[0]
+            if self._lowQueue:
+                return self._lowQueue[0]
+
+        return None
+
+
+    def _popTask(self):
+        """
+        次のタスクを取り出す (_peekTaskと同じ順)
+        """
+        if self._phase == PHASE_UP:
+            return self._upQueue.popleft()
+
+        if self._mainQueue:
+            return self._mainQueue.popleft()
+        return self._lowQueue.popleft()
+
+
+    def _advancePhase(self):
+        """
+        キューが空になった時のフェーズ遷移
+        """
+        if self._phase == PHASE_UP:
+            # 全ての up が終わったらプロジェクト・ルートノードを出す
+            self._emitRoots()
+            self._phase = PHASE_TREE
+        else:
+            self._phase = PHASE_DONE
+
+
+    def _needsNetwork(self, task) -> bool:
+        """
+        タスクが通信 (参照の問い合わせ) を必要とするか
+        """
+        kind = task[0]
+        df: adsk.core.DataFile = task[1]
+        if kind == "up":
+            if df.id in self._visitedIds:
+                return False
+            return self._cacheKey(df) not in self._parentRefCache
+        if kind == "down":
+            return self._cacheKey(df) not in self._childRefCache
+        if kind == "draw":
+            return self._cacheKey(df) not in self._parentRefCache
+        return False
+
+
+    def _runTask(self, task):
+        kind = task[0]
+        if kind == "up":
+            self._taskUp(task[1])
+        elif kind == "down":
+            self._taskDown(task[1], task[2], task[3])
+        elif kind == "draw":
+            self._taskDraw(task[1], task[2])
+
+
+    def _taskUp(self, df: adsk.core.DataFile):
+        """
+        up(df): f3dの親を探す。親がなければルートにする
+        """
+        dfId = df.id
+        if dfId in self._visitedIds:
             return
+        self._visitedIds.add(dfId)
 
-        if not lst[0]:
-            return
+        parents = [
+            d
+            for d in self._getParentReferences(df)
+            if d.fileExtension in TARGET_FILE_EXTENSIONS
+        ]
+        if len(parents) < 1:
+            self._roots.append(df)
+        else:
+            for d in parents:
+                self._upQueue.append(("up", d))
 
-        infos = []
-        for idx, info in enumerate(lst):
-            id = info["id"]
-            df: adsk.core.DataFile = self.datas[id]
-            if not df:
-                continue
 
-            infos.append(
+    def _emitRoots(self):
+        """
+        プロジェクトノードとルートノードを出し、ルートの down を積む
+        """
+        for root in self._roots:
+            self.projectNumber += 1
+            projectId = self.projectNumber * -1
+
+            try:
+                projectName = root.parentProject.name
+            except Exception:
+                projectName = ""
+
+            fileKey = self._cacheKey(root)
+            self._addNode(
                 {
-                    "id": (idx + 1) * -1,
-                    "text": config.MESSAGES["ProjectNamePrefix"].format(df.parentProject.name),
-                    "icon": "fab fa-fort-awesome",
-                    "thumbnail": info["thumbnail"],
-                    "children": [info],
+                    "id": projectId,
+                    "parentId": None,
+                    "text": config.MESSAGES["ProjectNamePrefix"].format(projectName),
+                    "kind": "project",
+                    "icon": ICON_PROJECT,
+                    "fileId": None,
+                    "fileKey": None,
+                    # サムネイルは子ルートのものを使う
+                    "thumbKey": fileKey,
                 }
             )
 
-        self.treeJson = infos
+            rootId = self._addFileNode(root, projectId)
+            self._mainQueue.append(("down", root, rootId, frozenset()))
+
+
+    def _taskDown(self, df: adsk.core.DataFile, nodeId: int, ancestorIds: frozenset):
+        """
+        down(df): 子のf3dを出す。孫の down は主キュー、自身の draw は低優先キューへ
+        """
+        # 循環参照対策 (祖先に自身を含める)
+        ancestorIds = ancestorIds | {df.id}
+
+        for d in self._getChildReferences(df):
+            if d.fileExtension not in TARGET_FILE_EXTENSIONS:
+                continue
+
+            if d.id in ancestorIds:
+                futil.log(f"Circular reference skipped: {self._get_data_file_fullname(d)}")
+                continue
+
+            childId = self._addFileNode(d, nodeId)
+            self._mainQueue.append(("down", d, childId, ancestorIds))
+
+        self._lowQueue.append(("draw", df, nodeId))
+
+
+    def _taskDraw(self, df: adsk.core.DataFile, nodeId: int):
+        """
+        draw(df): parentReferencesのf2dを出す
+        """
+        for d in self._getParentReferences(df):
+            if d.fileExtension in DRAW_FILE_EXTENSIONS:
+                self._addFileNode(d, nodeId)
+
+
+    def _addNode(self, node: dict):
+        self._allNodes.append(node)
+        if self._newNodes is not None:
+            self._newNodes.append(node)
+
+
+    def _addFileNode(self, datafile: adsk.core.DataFile, parentId: int) -> int:
+        """
+        ファイルノードの生成
+
+        :return: ノードID
+        :rtype: int
+        """
+        t = time.perf_counter()
+        try:
+            self.idNumber += 1
+            id = self.idNumber
+
+            fileKey = self._cacheKey(datafile)
+            self.datas[id] = datafile
+            self._fileIds[id] = fileKey
+
+            # 同一ファイルは1つだけ記録 (サムネイル共有用)
+            if fileKey not in self._fileByKey:
+                self._fileByKey[fileKey] = datafile
+
+            ext = datafile.fileExtension
+
+            # https://fontawesome.com/v5.15/icons?d=gallery&p=2
+            icon = ICON_FILE
+            kind = "f3d"
+            if ext == "f3d":
+                icon = ICON_F3D
+            elif ext == "f2d":
+                icon = ICON_F2D
+                kind = "f2d"
+
+            # ツールチップ・サムネイルは後から取得する
+            self._addNode(
+                {
+                    "id": id,
+                    "parentId": parentId,
+                    "text": self._get_data_file_fullname(datafile),
+                    "kind": kind,
+                    "icon": icon,
+                    "fileId": fileKey,
+                    "fileKey": fileKey,
+                    "thumbKey": None,
+                }
+            )
+            return id
+        finally:
+            self._addStat("addFileNode", time.perf_counter() - t)
 
 
     def __checkExec__(self) -> str:
         """
         実行チェック
-        
+
         :return: エラーメッセージ
         :rtype: str
         """
@@ -79,205 +432,147 @@ class DataFileContainer:
             return config.MESSAGES["OfflineError"]
 
         # datafileチェック
-        actData: adsk.core.DataFile = app.activeDocument.dataFile
+        actData: adsk.core.DataFile = None
+        try:
+            actData = app.activeDocument.dataFile
+        except Exception:
+            actData = None
         if not actData:
             return config.MESSAGES["NoDataError"]
 
         return ""
 
 
-    def __getAllChildrenReferences__(
-                self, dataFile: adsk.core.DataFile) -> list:
+    def _getParentReferences(self, datafile: adsk.core.DataFile) -> list:
         """
-        全関連datafile取得
-        
-        :param dataFile: 対象データファイル
-        :type dataFile: adsk.core.DataFile
-        :return: 全関連datafileリスト
-        :rtype: list
-        """
-        # 対象拡張子
-        targetFileExtension = [
-            "f3d",
-        ]
-        drawFileExtension = [
-            "f2d",
-        ]
+        parentReferencesの取得 (versionId単位でキャッシュ)
 
-        # サポート関数
-        def getHasDrawDataFile(datafile: adsk.core.DataFile) -> list:
-            if not datafile.hasParentReferences:
-                return []
-
-            return [
-                d
-                for d in datafile.parentReferences.asArray()
-                if d.fileExtension in drawFileExtension
-            ]
-
-        def getHasChildrenDataFile(datafile: adsk.core.DataFile) -> list:
-            if not datafile.hasChildReferences:
-                return []
-
-            return [
-                d
-                for d in datafile.childReferences.asArray()
-                if d.fileExtension in targetFileExtension
-            ]
-
-        def initDataDict(datafile: adsk.core.DataFile):
-            self._doEventsIfNeeded()
-
-            self.idNumber += 1
-            id = self.idNumber
-            self.datas[id] = datafile
-
-            ext = datafile.fileExtension
-
-            # https://fontawesome.com/v5.15/icons?d=gallery&p=2
-            icon = "fas fa-file"
-            if len(ext) > 0:
-                ext = "." + ext
-
-                if ext == ".f3d":
-                    icon = "fas fa-dice-d6"
-                elif ext == ".f2d":
-                    icon = "fas fa-drafting-compass"
-
-            # エラー対策
-            thumbnail: str = ""
-            try:
-                thumbnail = datafile.thumbnail.dataObject.getAsBase64String()
-            except Exception:
-                thumbnail = ""
-
-            return {
-                "id": id,
-                "text": self._get_data_file_fullname(datafile),
-                "tooltip": self._get_tooltip_comment(datafile),
-                "icon": icon,
-                "thumbnail": thumbnail,
-                "children": [],
-            }
-
-        def getChildrenReferences(dataDict, datafile):
-            # 2d
-            draws = getHasDrawDataFile(datafile)
-            dataDict["children"] = [initDataDict(d) for d in draws]
-
-            # 3d
-            children = getHasChildrenDataFile(datafile)
-            if len(children) < 1:
-                return dataDict
-
-            dictLst = [initDataDict(d) for d in children]
-            dataDict["children"].extend(dictLst)
-
-            for dict, child in zip(dictLst, children):
-                getChildrenReferences(dict, child)
-
-            return dataDict
-
-        # *********
-        if not dataFile:
-            return []
-
-        self._doEventsIfNeeded()
-        return getChildrenReferences(initDataDict(dataFile), dataFile)
-
-
-    def __getRootDataFiles__(
-        self,
-        datafile: adsk.core.DataFile,
-    ) -> list:
-        """
-        topデータファイルを取得
-        
         :param datafile: 対象データファイル
         :type datafile: adsk.core.DataFile
-        :return: topデータファイルリスト
+        :return: 親データファイルリスト
         :rtype: list
         """
-        # 対象拡張子
-        targetFileExtension = [
-            "f3d",
-        ]
+        key = self._cacheKey(datafile)
+        if key in self._parentRefCache:
+            return self._parentRefCache[key]
 
-        # サポート関数
-        def getHasParentDataFile(datafile: adsk.core.DataFile) -> list:
+        t = time.perf_counter()
+        try:
             if not datafile.hasParentReferences:
-                return []
-
-            return getHasExtensionDataFile(datafile, targetFileExtension)
-
-        def getHasExtensionDataFile(
-            datafile: adsk.core.DataFile, extensionLst: list
-        ) -> list:
-            if not datafile.hasParentReferences:
-                return []
-
-            return [
-                d
-                for d in datafile.parentReferences.asArray()
-                if d.fileExtension in extensionLst
-            ]
-
-        # *********
-        if not datafile:
-            return []
-
-        checkDatas: list = [datafile]
-
-        rootDatas: list = []
-        df: adsk.core.DataFile
-        while len(checkDatas) > 0:
-            self._doEventsIfNeeded()
-            hasParentDatas: list = []
-            for df in checkDatas:
-                # 3d
-                parents: list = getHasParentDataFile(df)
-                if len(parents) < 1:
-                    rootDatas.append(df)
-                else:
-                    hasParentDatas.extend(parents)
-
-            if len(hasParentDatas) > 0:
-                checkDatas = hasParentDatas
+                refs = []
             else:
-                checkDatas = []
+                refs = list(datafile.parentReferences.asArray())
+        finally:
+            self._addStat("parentReferences", time.perf_counter() - t)
 
-        return rootDatas
+        self._parentRefCache[key] = refs
+        return refs
 
 
-    def getJson(self) -> list:
+    def _getChildReferences(self, datafile: adsk.core.DataFile) -> list:
         """
-        JSON用リストを取得
-        
-        :return: JSON用リスト
+        childReferencesの取得 (versionId単位でキャッシュ)
+
+        :param datafile: 対象データファイル
+        :type datafile: adsk.core.DataFile
+        :return: 子データファイルリスト
         :rtype: list
         """
-        return self.treeJson
+        key = self._cacheKey(datafile)
+        if key in self._childRefCache:
+            return self._childRefCache[key]
+
+        t = time.perf_counter()
+        try:
+            if not datafile.hasChildReferences:
+                refs = []
+            else:
+                refs = list(datafile.childReferences.asArray())
+        finally:
+            self._addStat("childReferences", time.perf_counter() - t)
+
+        self._childRefCache[key] = refs
+        return refs
 
 
-    def getDataFile(self, id: int) -> adsk.core.DataFile:
+    # ***** パレットからの問い合わせ *****
+
+    def resolveDataFile(self, id, fileId, latest: bool = False) -> adsk.core.DataFile:
         """
-        IDからデータファイルを取得
-        
-        :param id: データファイルID
-        :type id: int
-        :return: データファイル
+        ノードID・fileIdからデータファイルを取得
+        ローダーに同じIDかつ同じfileIdのノードがあればそれを使い、
+        無ければ app.data.findFileById(fileId) で取得する (キャッシュ表示のノード用)
+
+        :param id: ノードID
+        :param fileId: DataFile.versionId
+        :param latest: Trueの場合、findFileById はバージョン指定を外して最新版を取得する
+        :return: データファイル (取得出来ない場合はNone)
         :rtype: adsk.core.DataFile
         """
-        if id not in self.datas:
+        if id in self.datas and fileId and self._fileIds.get(id) == fileId:
+            return self.datas[id]
+
+        if not fileId:
             return None
 
-        return self.datas[id]
+        findId = fileId.split("?version=")[0] if latest else fileId
+        try:
+            app: adsk.core.Application = adsk.core.Application.get()
+            return app.data.findFileById(findId)
+        except Exception:
+            futil.log("findFileById Failed:\n{}".format(traceback.format_exc()))
+            return None
+
+
+    def getTooltip(self, id, fileId) -> str:
+        """
+        ノードからツールチップ文字列を取得 (versionId単位でキャッシュ)
+
+        :param id: ノードID
+        :param fileId: DataFile.versionId
+        :return: ツールチップ文字列 (不明時は空文字)
+        :rtype: str
+        """
+        if fileId and fileId in self._tooltipCache:
+            return self._tooltipCache[fileId]
+
+        datafile: adsk.core.DataFile = self.resolveDataFile(id, fileId)
+        if not datafile:
+            return ""
+
+        key = self._cacheKey(datafile)
+        if key not in self._tooltipCache:
+            self._tooltipCache[key] = self._get_tooltip_comment(datafile)
+
+        return self._tooltipCache[key]
+
+
+    def requestThumbnails(self) -> dict:
+        """
+        全ユニークDataFileのサムネイル取得を開始する
+
+        :return: {fileKey: DataObjectFuture}
+        :rtype: dict
+        """
+        t = time.perf_counter()
+        futures = {}
+        for fileKey, datafile in self._fileByKey.items():
+            try:
+                future: adsk.core.DataObjectFuture = datafile.thumbnail
+            except Exception:
+                continue
+
+            if future:
+                futures[fileKey] = future
+
+        futil.log(f"Thumbnail requests: {len(futures)} ({time.perf_counter() - t:.3f}s)")
+        return futures
 
 
     def _get_tooltip_comment(self, datafile: adsk.core.DataFile) -> str:
         """
         ノードのツールチップに表示するファイル情報の取得
-        
+
         :param datafile: 対象データファイル
         :type datafile: adsk.core.DataFile
         :return: データファイル情報
@@ -301,19 +596,10 @@ class DataFileContainer:
     def _get_data_file_fullname(self, datafile: adsk.core.DataFile) -> str:
         """
         拡張子付きファイル名取得
-        
+
         :param datafile: 対象データファイル
         :type datafile: adsk.core.DataFile
         :return: 拡張子付きファイル名
         :rtype: str
         """
         return f"{datafile.name}.{datafile.fileExtension}"
-
-    def _doEventsIfNeeded(self):
-        """
-        適度にadsk.doEvents()を呼び出す (0.02秒間隔)
-        """
-        t = time.time()
-        if t - self._last_do_events_time > 0.02:
-            adsk.doEvents()
-            self._last_do_events_time = t

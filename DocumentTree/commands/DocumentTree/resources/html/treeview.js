@@ -1,492 +1,1184 @@
-// Autodesk Fusion対応TreeViewクラス
-class TreeView {
-    constructor(containerId) {
-        this.container = document.getElementById(containerId);
-        this.contextMenu = document.getElementById('contextMenu');
-        this.tooltip = document.getElementById('tooltip');
-        this.searchInput = document.getElementById('searchInput');
-        this.currentContextNode = null;
-        this.treeData = [];
-        this.searchTerm = '';
-
-        this.init();
-    }
-
-    init() {
-        // イベントリスナー設定
-        document.getElementById('expandAll').addEventListener('click', () => this.expandAll());
-        document.getElementById('collapseAll').addEventListener('click', () => this.collapseAll());
-        this.searchInput.addEventListener('input', (e) => this.handleSearch(e.target.value));
-
-        // コンテキストメニュー
-        document.getElementById('menuOpen').addEventListener('click', () => this.openFile());
-        document.getElementById('menuExpand').addEventListener('click', () => this.expandNode());
-        document.getElementById('menuCollapse').addEventListener('click', () => this.collapseNode());
-
-        // コンテキストメニューを閉じる
-        document.addEventListener('click', () => this.hideContextMenu());
-
-        // Autodesk Fusion環境でデータ読み込み
-        this.loadDataFromFusion();
-    }
-
-    // Autodesk Fusionからデータを取得
-    loadDataFromFusion() {
-        // adskオブジェクトが利用可能になるまで待機
-        // adskオブジェクトが利用可能になるまで待機
-        const adskWaiter = setInterval(() => {
-            if (window.adsk) {
-                clearInterval(adskWaiter);
-
-                // Fusionへ準備完了を通知 (Fire and Forget)
-                // データは window.fusionJavaScriptHandler で非同期に受け取る
-                setTimeout(() => {
-                    console.log("Sending htmlLoaded signal...");
-                    adsk.fusionSendData("htmlLoaded", "").then(() => {
-                        console.log("htmlLoaded signal sent.");
-                    }).catch((error) => {
-                        console.error('Fusionへの通知に失敗しました:', error);
-                    });
-                }, 100);
-            }
-        }, 100);
-
-        // Fusionからの非同期メッセージを受け取るハンドラ
-        window.fusionJavaScriptHandler = {
-            handle: (action, data) => {
-                if (action === 'send') {
-                    try {
-                        const obj = JSON.parse(data);
-                        if (obj && obj.data) {
-                            if (Array.isArray(obj.data)) {
-                                this.treeData = obj.data;
-                            } else {
-                                this.treeData = [obj.data];
-                            }
-                            this.render();
-                        } else {
-                            this.container.innerHTML = '<p>データが見つかりませんでした</p>';
-                        }
-                    } catch (error) {
-                        console.error('非同期データのパースエラー:', error);
-                        this.container.innerHTML = '<p>データの読み込みに失敗しました</p>';
-                    }
-                }
-                return 'OK';
-            }
-        };
-
-
-    }
-
-    // フォールバック用サンプルデータ
-    async loadSampleData() {
-        try {
-            this.treeData = await this.generateSampleData();
-            this.render();
-        } catch (error) {
-            this.container.innerHTML = '<p>データの読み込みに失敗しました</p>';
-        }
-    }
-
-    generateSampleData() {
-        return new Promise((resolve) => {
-            setTimeout(() => {
-                // より視認性の高いBase64サンプル画像 (赤い四角)
-                const redSquare = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAXklEQVR42u3RAQ0AAAgDILV/51nBzwci0Cmqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq+gYE3AABHp8sKwAAAABJRU5ErkJggg==";
-                const blueSquare = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAXklEQVR42u3RAQ0AAAjDMO5fNCCDkC5s6mqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq+gYE3AAB7p8sKwAAAABJRU5ErkJggg==";
-                const greenSquare = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAXklEQVR42u3RAQ0AMAgDsM5fNCCDkC5s6mqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq+gYAfQAB7p8sKwAAAABJRU5ErkJggg==";
-
-                const data = [
-                    {
-                        id: 1,
-                        text: "ルートフォルダ",
-                        icon: "fas fa-folder",
-                        Thumbnail: redSquare,
-                        children: [
-                            {
-                                id: 2,
-                                text: "ドキュメント",
-                                icon: "fas fa-file-alt",
-                                Thumbnail: blueSquare,
-                                children: [
-                                    {
-                                        id: 3,
-                                        text: "レポート.docx",
-                                        icon: "fas fa-file-word",
-                                        Thumbnail: greenSquare,
-                                        children: []
-                                    }
-                                ]
-                            },
-                            {
-                                id: 4,
-                                text: "画像",
-                                icon: "fas fa-images",
-                                Thumbnail: redSquare,
-                                children: [
-                                    {
-                                        id: 5,
-                                        text: "photo1.jpg",
-                                        icon: "fas fa-image",
-                                        Thumbnail: blueSquare,
-                                        children: []
-                                    },
-                                    {
-                                        id: 6,
-                                        text: "photo2.jpg",
-                                        icon: "fas fa-image",
-                                        Thumbnail: greenSquare,
-                                        children: []
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ];
-                resolve(data);
-            }, 1500);
-        });
-    }
-
-    render() {
-        this.container.innerHTML = '<div class="tree" id="treeRoot"></div>';
-        const treeRoot = document.getElementById('treeRoot');
-
-        this.treeData.forEach(node => {
-            treeRoot.appendChild(this.createNode(node));
-        });
-    }
-
-    createNode(nodeData) {
-        const nodeDiv = document.createElement('div');
-        nodeDiv.className = 'tree-node';
-        nodeDiv.dataset.nodeId = nodeData.id;
-        nodeDiv.dataset.nodeText = nodeData.text;
-        nodeDiv.dataset.thumbnail = nodeData.thumbnail || '';
-        nodeDiv.dataset.tooltip = nodeData.tooltip || '';
-
-        const contentDiv = document.createElement('div');
-        contentDiv.className = 'tree-node-content';
-
-        // トグルボタン
-        const toggle = document.createElement('span');
-        toggle.className = 'tree-toggle';
-        if (nodeData.children && nodeData.children.length > 0) {
-            toggle.innerHTML = '<i class="fas fa-chevron-right"></i>';
-            toggle.addEventListener('click', (e) => {
-                e.stopPropagation();
-                this.toggleNode(nodeDiv);
-            });
-        } else {
-            toggle.classList.add('empty');
-        }
-
-        // アイコン (Font Awesome対応)
-        const icon = document.createElement('span');
-        icon.className = 'tree-icon';
-
-        // iconフィールドがFont Awesomeのクラス名の場合
-        if (nodeData.icon && nodeData.icon.includes('fa-')) {
-            icon.innerHTML = `<i class="${nodeData.icon}"></i>`;
-        } else {
-            // 絵文字または未指定の場合
-            icon.textContent = nodeData.icon || '📄';
-        }
-
-        // テキスト
-        const text = document.createElement('span');
-        text.className = 'tree-text';
-        text.textContent = nodeData.text;
-
-        // 検索ハイライト
-        if (this.searchTerm && nodeData.text.toLowerCase().includes(this.searchTerm.toLowerCase())) {
-            text.classList.add('highlight');
-        }
-
-        contentDiv.appendChild(toggle);
-        contentDiv.appendChild(icon);
-        contentDiv.appendChild(text);
-
-        // ホバーイベント
-        contentDiv.addEventListener('mouseenter', (e) => {
-            const tooltipData = {
-                text: nodeData.tooltip || nodeData.text,
-                thumbnail: nodeData.thumbnail
-            };
-            this.showTooltip(e, tooltipData);
-        });
-        contentDiv.addEventListener('mouseleave', () => this.hideTooltip());
-
-        // コンテキストメニュー
-        contentDiv.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.showContextMenu(e, nodeDiv);
-        });
-
-        nodeDiv.appendChild(contentDiv);
-
-        // 子ノード
-        if (nodeData.children && nodeData.children.length > 0) {
-            const childrenDiv = document.createElement('div');
-            childrenDiv.className = 'tree-children';
-
-            nodeData.children.forEach(child => {
-                childrenDiv.appendChild(this.createNode(child));
-            });
-
-            nodeDiv.appendChild(childrenDiv);
-        }
-
-        return nodeDiv;
-    }
-
-    toggleNode(nodeDiv) {
-        const childrenDiv = nodeDiv.querySelector('.tree-children');
-        const toggle = nodeDiv.querySelector('.tree-toggle');
-
-        if (childrenDiv) {
-            const isExpanded = childrenDiv.classList.toggle('expanded');
-            if (toggle) {
-                toggle.innerHTML = isExpanded ?
-                    '<i class="fas fa-chevron-down"></i>' :
-                    '<i class="fas fa-chevron-right"></i>';
-            }
-        }
-    }
-
-    expandAll() {
-        const allChildren = document.querySelectorAll('.tree-children');
-        const allToggles = document.querySelectorAll('.tree-toggle:not(.empty)');
-
-        allChildren.forEach(child => child.classList.add('expanded'));
-        allToggles.forEach(toggle => {
-            toggle.innerHTML = '<i class="fas fa-chevron-down"></i>';
-        });
-    }
-
-    collapseAll() {
-        const allChildren = document.querySelectorAll('.tree-children');
-        const allToggles = document.querySelectorAll('.tree-toggle:not(.empty)');
-
-        allChildren.forEach(child => child.classList.remove('expanded'));
-        allToggles.forEach(toggle => {
-            toggle.innerHTML = '<i class="fas fa-chevron-right"></i>';
-        });
-    }
-
-    handleSearch(term) {
-        this.searchTerm = term;
-        this.render();
-
-        if (term) {
-            // 検索結果のノードまで展開
-            const highlightedNodes = document.querySelectorAll('.tree-text.highlight');
-            highlightedNodes.forEach(node => {
-                let parent = node.closest('.tree-node').parentElement;
-                while (parent && parent.classList.contains('tree-children')) {
-                    parent.classList.add('expanded');
-                    const toggle = parent.previousElementSibling?.querySelector('.tree-toggle');
-                    if (toggle && !toggle.classList.contains('empty')) {
-                        toggle.innerHTML = '<i class="fas fa-chevron-down"></i>';
-                    }
-                    parent = parent.parentElement?.parentElement;
-                }
-            });
-        }
-    }
-
-    showTooltip(event, nodeData) {
-        const tooltip = this.tooltip;
-        const tooltipImage = document.getElementById('tooltipImage');
-        const tooltipText = document.getElementById('tooltipText');
-
-        console.log('showTooltip called:', {
-            text: nodeData.text,
-            hasThumbnail: !!nodeData.thumbnail,
-            thumbnailLength: nodeData.thumbnail ? nodeData.thumbnail.length : 0
-        });
-
-        // thumbnailがある場合は画像を表示
-        if (nodeData.thumbnail && nodeData.thumbnail.trim() !== '') {
-            let src = nodeData.thumbnail;
-            if (!src.startsWith('data:image')) {
-                src = 'data:image/png;base64,' + src;
-            }
-            tooltipImage.src = src;
-            tooltipImage.style.display = 'block';
-
-            // 画像読み込み成功時
-            tooltipImage.onload = function () {
-                console.log('画像読み込み成功');
-            };
-
-            // 画像読み込みエラー時の処理
-            tooltipImage.onerror = function () {
-                console.error('画像の読み込みに失敗:', nodeData.thumbnail.substring(0, 50));
-                this.style.display = 'none';
-            };
-        } else {
-            console.log('Thumbnailが空です');
-            tooltipImage.style.display = 'none';
-        }
-
-        tooltipText.textContent = nodeData.text;
-
-        tooltip.classList.add('show');
-
-        // 基本位置: カーソルの右下
-        const offset = 20;
-        let left = event.clientX + 10;
-        let top = event.clientY + offset;
-
-        tooltip.style.left = left + 'px';
-        tooltip.style.top = top + 'px';
-
-        // 描画後のサイズを取得して調整
-        requestAnimationFrame(() => {
-            const rect = tooltip.getBoundingClientRect();
-            const viewportWidth = window.innerWidth;
-            const viewportHeight = window.innerHeight;
-
-            // 右端チェック
-            if (rect.right > viewportWidth) {
-                left = viewportWidth - rect.width - 10;
-            }
-
-            // 下端チェック
-            if (rect.bottom > viewportHeight) {
-                // 下にはみ出る場合は上を試す
-                const topAbove = event.clientY - rect.height - offset;
-
-                // 上に配置しても画面外に出ないかチェック
-                if (topAbove >= 0) {
-                    top = topAbove;
-                } else {
-                    // 上もダメなら、画面内に収まるように上下位置をクランプ
-                    // ただしカーソルと被らないように努力する
-                    if (event.clientY > viewportHeight / 2) {
-                        // カーソルが下半分にあるなら、できるだけ上に
-                        top = Math.max(0, event.clientY - rect.height - offset);
-                    } else {
-                        // カーソルが上半分にあるなら、できるだけ下に
-                        top = Math.min(viewportHeight - rect.height, event.clientY + offset);
-                    }
-                }
-            }
-
-            tooltip.style.left = left + 'px';
-            tooltip.style.top = top + 'px';
-        });
-    }
-
-    hideTooltip() {
-        this.tooltip.classList.remove('show');
-    }
-
-    showContextMenu(event, nodeDiv) {
-        // トップレベルノード（treeRootの直下）の場合はメニューを表示しない
-        if (nodeDiv.parentElement.id === 'treeRoot') {
-            return;
-        }
-
-        this.currentContextNode = nodeDiv;
-        const menu = this.contextMenu;
-
-        menu.classList.add('show');
-
-        let left = event.clientX;
-        let top = event.clientY;
-
-        menu.style.left = left + 'px';
-        menu.style.top = top + 'px';
-
-        // 画面外にはみ出る場合の調整
-        requestAnimationFrame(() => {
-            const rect = menu.getBoundingClientRect();
-            const viewportHeight = window.innerHeight;
-            const viewportWidth = window.innerWidth;
-
-            // 下端チェック
-            if (rect.bottom > viewportHeight) {
-                // カーソルの上に表示 (高さ分引く)
-                top = Math.max(0, event.clientY - rect.height);
-                menu.style.top = top + 'px';
-            }
-
-            // 右端チェック (念のため)
-            if (rect.right > viewportWidth) {
-                left = Math.max(0, viewportWidth - rect.width);
-                menu.style.left = left + 'px';
-            }
-        });
-    }
-
-    hideContextMenu() {
-        this.contextMenu.classList.remove('show');
-    }
-
-    hideContextMenu() {
-        this.contextMenu.classList.remove('show');
-    }
-
-    openFile() {
-        if (this.currentContextNode) {
-            const id = this.currentContextNode.dataset.nodeId;
-            console.log('openFile:', id);
-
-            // Fusionへ送信
-            if (window.adsk) {
-                const data = JSON.stringify({ id: id });
-                adsk.fusionSendData("open_active", data);
-            } else {
-                console.warn('adsk object not found');
-            }
-        }
-        this.hideContextMenu();
-    }
-
-    expandNode() {
-        if (this.currentContextNode) {
-            const childrenDiv = this.currentContextNode.querySelector('.tree-children');
-            const toggle = this.currentContextNode.querySelector('.tree-toggle');
-
-            if (childrenDiv && !childrenDiv.classList.contains('expanded')) {
-                childrenDiv.classList.add('expanded');
-                if (toggle && !toggle.classList.contains('empty')) {
-                    toggle.innerHTML = '<i class="fas fa-chevron-down"></i>';
-                }
-            }
-        }
-        this.hideContextMenu();
-    }
-
-    collapseNode() {
-        if (this.currentContextNode) {
-            const childrenDiv = this.currentContextNode.querySelector('.tree-children');
-            const toggle = this.currentContextNode.querySelector('.tree-toggle');
-
-            if (childrenDiv && childrenDiv.classList.contains('expanded')) {
-                childrenDiv.classList.remove('expanded');
-                if (toggle && !toggle.classList.contains('empty')) {
-                    toggle.innerHTML = '<i class="fas fa-chevron-right"></i>';
-                }
-            }
-        }
-        this.hideContextMenu();
-    }
-
-    // データを再読み込みするメソッド(必要に応じて呼び出し可能)
-    refresh() {
-        this.loadDataFromFusion();
-    }
+"use strict";
+
+// DocumentTree パレット UI
+// 構成は ScriptLauncher の script.js を流用（li.tv-node / .tv-row / ul.tv-children）
+
+const ANIMATION_MS = 150;
+const TOOLTIP_DELAY_MS = 400;
+const SEARCH_DELAY_MS = 150;
+const SETTINGS_ANIMATION_MS = 200;
+const ADSK_POLL_MS = 100;
+const DEV_FALLBACK_MS = 1000;
+// dev フォールバックはブラウザ確認用。URL に ?dev を付けた時のみ有効（Fusion 上で偽データを出さない）
+const DEV_ENABLED = /[?&]dev(=|&|$)/.test(location.search);
+
+const treeEl = document.getElementById("tree");
+const messageEl = document.getElementById("tree-message");
+const messageTextEl = messageEl.querySelector(".tv-message-text");
+const messageSpinnerEl = messageEl.querySelector(".tv-spinner");
+const statusEl = document.getElementById("status");
+const statusTextEl = statusEl.querySelector(".tv-status-text");
+const statusSpinnerEl = statusEl.querySelector(".tv-spinner");
+const toolbarEl = document.querySelector(".tv-toolbar");
+const ctxMenuEl = document.getElementById("ctx-menu");
+const tooltipEl = document.getElementById("tooltip");
+const tooltipImageEl = tooltipEl.querySelector(".tooltip-image");
+const tooltipTextEl = tooltipEl.querySelector(".tooltip-text");
+const searchEl = document.getElementById("search");
+const settingsEl = document.getElementById("settings");
+const settingsPanelEl = settingsEl.querySelector(".settings-panel");
+const settingsCloseEl = settingsEl.querySelector(".settings-close");
+const settingsBtnEl = toolbarEl.querySelector('.tv-btn[data-cmd="settings"]');
+const themeEl = document.getElementById("setting-theme");
+
+// ---- view（表示中 / バッファのツリー） ----
+// view = { root: ul.tv-list, entries: Map<id, entry> }
+// entry = { id, node, li, row, depth, key, parent }
+function createView() {
+  const root = document.createElement("ul");
+  root.className = "tv-list";
+  root.setAttribute("role", "tree");
+  root.setAttribute("aria-label", "ドキュメントツリー");
+  return { root, entries: new Map() };
 }
 
-// TreeView初期化(DOMContentLoadedまたはjQueryの$(function)で実行)
-document.addEventListener('DOMContentLoaded', function () {
-    const treeView = new TreeView('treeContainer');
+let view = createView();
+treeEl.replaceChildren(view.root);
 
-    // グローバルに参照を保存(必要に応じて)
-    window.treeView = treeView;
+// 展開状態を保つためのパスキーの1要素（プロジェクトはテキスト、ファイルは fileKey）
+function segmentOf(node) {
+  if (node.kind === "project") return "P:" + (node.text || "");
+  // バージョンが上がっても展開状態を保つため ?version=N は除く
+  return "F:" + String(node.fileKey || node.fileId || node.text || "").replace(/\?version=\d+$/, "");
+}
+
+function createNodeElement(node, depth) {
+  const li = document.createElement("li");
+  li.className = "tv-node";
+  li.setAttribute("role", "treeitem");
+  li.dataset.id = String(node.id);
+  li.dataset.kind = node.kind || "";
+
+  const row = document.createElement("div");
+  row.className = "tv-row";
+  row.tabIndex = -1;
+  row.style.setProperty("--depth", depth);
+
+  const twisty = document.createElement("span");
+  twisty.className = "tv-twisty";
+  row.appendChild(twisty);
+
+  const icon = document.createElement("i");
+  icon.className = "tv-icon " + (node.icon || "fas fa-file");
+  icon.setAttribute("aria-hidden", "true");
+  row.appendChild(icon);
+
+  const label = document.createElement("span");
+  label.className = "tv-label";
+  label.textContent = node.text || "";
+  row.appendChild(label);
+
+  li.appendChild(row);
+  return li;
+}
+
+// ノードを1件追加する（親の ul に追記。最初の子が来たら ul とシェブロンを作る）
+// openState: captureState() の結果 { open, all }。null、または state に無いキーは既定（プロジェクトのみ展開）
+function insertNode(v, node, openState) {
+  if (!node || node.id === undefined || node.id === null) return null;
+  const id = Number(node.id);
+  if (v.entries.has(id)) return null;
+
+  const parent = node.parentId === undefined || node.parentId === null
+    ? null
+    : v.entries.get(Number(node.parentId)) || null;
+  const depth = parent ? parent.depth + 1 : 0;
+  const key = (parent ? parent.key + "/" : "") + segmentOf(node);
+  const li = createNodeElement(node, depth);
+  const entry = { id, node, li, row: li.firstChild, depth, key, parent };
+  v.entries.set(id, entry);
+
+  if (parent) {
+    let ul = childrenOf(parent.li);
+    if (!ul) {
+      ul = document.createElement("ul");
+      ul.className = "tv-children";
+      ul.setAttribute("role", "group");
+      ul.style.setProperty("--depth", depth);
+      parent.li.appendChild(ul);
+      parent.li.classList.add("is-parent");
+      parent.li.setAttribute("aria-expanded", String(isOpen(parent.li)));
+    }
+    ul.appendChild(li);
+  } else {
+    v.root.appendChild(li);
+  }
+
+  const open = openState && openState.all.has(key) ? openState.open.has(key) : node.kind === "project";
+  if (open) li.classList.add("is-open");
+  return entry;
+}
+
+function insertNodes(v, nodes, openState) {
+  const added = [];
+  if (!Array.isArray(nodes)) return added;
+  for (const node of nodes) {
+    const e = insertNode(v, node, openState);
+    if (e) added.push(e);
+  }
+  return added;
+}
+
+// 表示中ツリーの展開・選択・スクロール状態を取得する（空なら null）
+function captureState(v) {
+  if (!v.entries.size) return null;
+  const open = new Set();
+  const all = new Set();
+  let selected = null;
+  let focus = null;
+  for (const e of v.entries.values()) {
+    all.add(e.key);
+    if (e.li.classList.contains("is-open")) open.add(e.key);
+    if (!selected && e.row.classList.contains("is-selected")) selected = e.key;
+    if (!focus && e.row.tabIndex === 0) focus = e.key;
+  }
+  return {
+    open,
+    all,
+    selected,
+    focus,
+    scrollTop: treeEl.scrollTop,
+    hadFocus: treeEl.contains(document.activeElement),
+  };
+}
+
+function applyState(v, state) {
+  let sel = null;
+  let foc = null;
+  for (const e of v.entries.values()) {
+    // 以前のツリーに無いノード（別ドキュメント等）は既定の開閉状態のまま
+    if (state.all.has(e.key)) setOpenClass(e.li, state.open.has(e.key));
+    if (!sel && state.selected && e.key === state.selected) {
+      e.row.classList.add("is-selected");
+      sel = e;
+    }
+    if (!foc && state.focus && e.key === state.focus) foc = e;
+  }
+  const stop = foc || sel;
+  if (stop) stop.row.tabIndex = 0;
+}
+
+// view を表示に差し替える（state があれば展開・選択・スクロールを復元）
+function showView(v, state) {
+  hidePopups();
+  if (state) applyState(v, state);
+  view = v;
+  treeEl.replaceChildren(v.root);
+  markAllMatches(v);
+  ensureTabStop();
+  fixHiddenFocus();
+  if (state) {
+    treeEl.scrollTop = state.scrollTop;
+    if (state.hadFocus) {
+      const row = treeEl.querySelector(".tv-row[tabindex='0']");
+      if (row) row.focus({ preventScroll: true });
+    }
+  }
+  updateMessage();
+}
+
+// ---- helpers ----
+function nodeOf(row) {
+  return row.parentElement;
+}
+
+function rowOf(li) {
+  return li ? li.querySelector(":scope > .tv-row") : null;
+}
+
+function childrenOf(li) {
+  return li.querySelector(":scope > .tv-children");
+}
+
+function parentNodeOf(li) {
+  return li.parentElement ? li.parentElement.closest(".tv-node") : null;
+}
+
+function isParent(li) {
+  return li.classList.contains("is-parent");
+}
+
+function isOpen(li) {
+  return li.classList.contains("is-open");
+}
+
+function entryOf(li) {
+  return li ? view.entries.get(Number(li.dataset.id)) || null : null;
+}
+
+// ---- open / close ----
+function slide(ul, open) {
+  if (!ul) return;
+  if (ul._anim) ul._anim.cancel();
+  ul.style.display = "block";
+  ul.style.overflow = "hidden";
+  const full = ul.scrollHeight + "px";
+  const anim = ul.animate(
+    open ? [{ height: "0px" }, { height: full }] : [{ height: full }, { height: "0px" }],
+    { duration: ANIMATION_MS, easing: "ease-out" }
+  );
+  ul._anim = anim;
+  const cleanup = () => {
+    ul.style.display = "";
+    ul.style.overflow = "";
+    ul._anim = null;
+  };
+  anim.onfinish = cleanup;
+  anim.oncancel = cleanup;
+}
+
+function setOpenClass(li, open) {
+  li.classList.toggle("is-open", open);
+  if (isParent(li)) li.setAttribute("aria-expanded", String(open));
+}
+
+// アニメーションなしで開閉する
+function applyOpen(li, open) {
+  const ul = childrenOf(li);
+  if (ul && ul._anim) ul._anim.cancel();
+  setOpenClass(li, open);
+}
+
+function setOpen(li, open) {
+  if (!isParent(li) || isOpen(li) === open) return;
+  setOpenClass(li, open);
+  slide(childrenOf(li), open);
+}
+
+function toggle(li) {
+  setOpen(li, !isOpen(li));
+}
+
+function setAllOpen(open) {
+  treeEl.querySelectorAll(".tv-node.is-parent").forEach((li) => applyOpen(li, open));
+  if (!open) fixHiddenFocus();
+}
+
+// 指定ノード以下をすべて開閉する
+function setSubtreeOpen(li, open) {
+  li.querySelectorAll(".tv-node.is-parent").forEach((n) => applyOpen(n, open));
+  setOpen(li, open);
+  if (!open) fixHiddenFocus();
+}
+
+// ---- select / focus ----
+function select(row) {
+  treeEl.querySelectorAll(".tv-row.is-selected").forEach((el) => el.classList.remove("is-selected"));
+  row.classList.add("is-selected");
+}
+
+function setTabStop(row) {
+  treeEl.querySelectorAll(".tv-row[tabindex='0']").forEach((el) => (el.tabIndex = -1));
+  row.tabIndex = 0;
+}
+
+function focusRow(row) {
+  if (!row) return;
+  setTabStop(row);
+  row.focus();
+}
+
+function ensureTabStop() {
+  if (view.root.querySelector(".tv-row[tabindex='0']")) return;
+  const first = view.root.querySelector(".tv-row");
+  if (first) first.tabIndex = 0;
+}
+
+function isRowVisible(row) {
+  let li = parentNodeOf(nodeOf(row));
+  while (li) {
+    if (!isOpen(li)) return false;
+    li = parentNodeOf(li);
+  }
+  return true;
+}
+
+function visibleRows() {
+  return Array.from(treeEl.querySelectorAll(".tv-row")).filter(isRowVisible);
+}
+
+// フォーカス行が隠れた場合は、表示されている最も外側の祖先へ移す
+function fixHiddenFocus() {
+  const current = treeEl.querySelector(".tv-row[tabindex='0']");
+  if (!current || isRowVisible(current)) return;
+  let li = nodeOf(current);
+  let top = li;
+  while ((li = parentNodeOf(li))) top = li;
+  const row = rowOf(top);
+  if (document.activeElement === current) focusRow(row);
+  else setTabStop(row);
+}
+
+// ---- search ----
+let searchRe = null;
+
+// ワイルドカード（* ?）を部分一致・大文字小文字無視の正規表現に変換する
+function wildcardToRegExp(text) {
+  const escaped = text.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(escaped.replace(/\*/g, ".*").replace(/\?/g, "."), "i");
+}
+
+function isMatch(entry) {
+  return !!searchRe && searchRe.test(entry.node.text || "");
+}
+
+// 追加されたノードへの検索適用（ヒットなら祖先を開く。閉じる操作はしない）
+function markMatch(entry) {
+  if (!isMatch(entry)) return false;
+  entry.row.classList.add("is-match");
+  for (let p = entry.parent; p; p = p.parent) if (!isOpen(p.li)) applyOpen(p.li, true);
+  return true;
+}
+
+function markAllMatches(v) {
+  if (!searchRe) return;
+  for (const e of v.entries.values()) markMatch(e);
+}
+
+// 検索文字列の変更時：ヒットを含むグループは開き、含まないグループは閉じる
+function applySearch(text) {
+  view.root.querySelectorAll(".tv-row.is-match").forEach((el) => el.classList.remove("is-match"));
+  const query = (text || "").trim();
+  searchRe = query ? wildcardToRegExp(query) : null;
+  if (!searchRe) return;
+
+  const hitAncestors = new Set();
+  for (const e of view.entries.values()) {
+    if (!isMatch(e)) continue;
+    e.row.classList.add("is-match");
+    for (let p = e.parent; p && !hitAncestors.has(p); p = p.parent) hitAncestors.add(p);
+  }
+  for (const e of view.entries.values()) {
+    if (isParent(e.li)) applyOpen(e.li, hitAncestors.has(e));
+  }
+
+  fixHiddenFocus();
+  const firstHit = view.root.querySelector(".tv-row.is-match");
+  if (firstHit) firstHit.scrollIntoView({ block: "nearest" });
+}
+
+// ---- fusion ----
+function sendToFusion(action, data) {
+  try {
+    if (window.adsk && typeof window.adsk.fusionSendData === "function") {
+      return Promise.resolve(window.adsk.fusionSendData(action, data));
+    }
+    if (dev.active) return devFusionSendData(action, data);
+    return Promise.reject(new Error("adsk object not found"));
+  } catch (err) {
+    return Promise.reject(err);
+  }
+}
+
+function openFile(entry) {
+  if (!entry || entry.node.kind === "project") return;
+  const data = JSON.stringify({ id: entry.node.id, fileId: entry.node.fileId ?? null });
+  sendToFusion("open_active", data).catch((err) => console.error("ファイルを開けませんでした:", err));
+}
+
+function requestReload() {
+  phase = "loading";
+  texts.loading = "再読み込み中...";
+  renderStatus();
+  updateMessage();
+  sendToFusion("reload", "{}").catch((err) => {
+    console.error("再読み込みの要求に失敗しました:", err);
+    phase = "error";
+    texts.error = "再読み込みの要求に失敗しました";
+    renderStatus();
+    updateMessage();
+  });
+}
+
+// ---- popup position ----
+function placePopup(el, x, y, offset) {
+  el.style.left = "0px";
+  el.style.top = "0px";
+  el.hidden = false;
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  const vw = document.documentElement.clientWidth;
+  const vh = document.documentElement.clientHeight;
+  let left = x + offset;
+  let top = y + offset;
+  if (left + w > vw) left = Math.max(0, x - offset - w);
+  if (top + h > vh) top = Math.max(0, y - offset - h);
+  el.style.left = left + "px";
+  el.style.top = top + "px";
+}
+
+// ---- tooltip ----
+const thumbs = Object.create(null); // fileKey -> base64
+const tooltipCache = new Map(); // "id|fileId" -> text
+const tooltipPending = new Set();
+let tooltipTimer = null;
+let tooltipTarget = null; // { node, key } 表示中のノード（ツールバーのときは null）
+let tooltipAnchor = { x: 0, y: 0 };
+let lastMouse = { x: 0, y: 0 };
+
+function tooltipKeyOf(node) {
+  if (!node || node.kind === "project") return null;
+  return node.id + "|" + (node.fileId ?? "");
+}
+
+function thumbKeyOf(node) {
+  return (node && (node.thumbKey || node.fileKey)) || null;
+}
+
+function hideTooltip() {
+  clearTimeout(tooltipTimer);
+  tooltipTimer = null;
+  tooltipTarget = null;
+  tooltipEl.hidden = true;
+}
+
+function placeTooltip() {
+  placePopup(tooltipEl, tooltipAnchor.x, tooltipAnchor.y, 14);
+}
+
+function setTooltipImage(b64) {
+  if (b64) {
+    const src = b64.startsWith("data:") ? b64 : "data:image/png;base64," + b64;
+    if (tooltipImageEl.getAttribute("src") !== src) tooltipImageEl.src = src;
+    tooltipImageEl.hidden = false;
+  } else {
+    tooltipImageEl.hidden = true;
+    tooltipImageEl.removeAttribute("src");
+  }
+}
+
+tooltipImageEl.addEventListener("load", () => {
+  if (!tooltipEl.hidden) placeTooltip();
 });
+tooltipImageEl.addEventListener("error", () => {
+  tooltipImageEl.hidden = true;
+  if (!tooltipEl.hidden) placeTooltip();
+});
+
+function scheduleTooltip(row) {
+  hideTooltip();
+  if (!ctxMenuEl.hidden || isSettingsOpen()) return;
+  const entry = entryOf(nodeOf(row));
+  if (!entry) return;
+  const node = entry.node;
+  tooltipTimer = setTimeout(() => {
+    tooltipTimer = null;
+    const key = tooltipKeyOf(node);
+    tooltipTarget = { node, key };
+    tooltipAnchor = { x: lastMouse.x, y: lastMouse.y };
+    tooltipTextEl.textContent = (key && tooltipCache.get(key)) || node.text || "";
+    setTooltipImage(thumbs[thumbKeyOf(node)]);
+    placeTooltip();
+    if (key && !tooltipCache.has(key)) requestTooltip(node, key);
+  }, TOOLTIP_DELAY_MS);
+}
+
+// ツールチップ文字列を Fusion から取得（id + fileId ごとにキャッシュ）
+function requestTooltip(node, key) {
+  if (tooltipPending.has(key)) return;
+  tooltipPending.add(key);
+  const data = JSON.stringify({ id: node.id, fileId: node.fileId ?? null });
+  sendToFusion("getTooltip", data).then(
+    (ret) => {
+      tooltipPending.delete(key);
+      if (typeof ret !== "string" || ret === "") return;
+      tooltipCache.set(key, ret);
+      // まだ同じノードにホバーしている場合だけ差し替える
+      if (tooltipTarget && tooltipTarget.key === key && !tooltipEl.hidden) {
+        tooltipTextEl.textContent = ret;
+        placeTooltip();
+      }
+    },
+    (err) => {
+      tooltipPending.delete(key);
+      console.error("ツールチップの取得に失敗しました:", err);
+    }
+  );
+}
+
+function scheduleButtonTooltip(btn) {
+  hideTooltip();
+  const text = btn.dataset.tooltip;
+  if (!text || !ctxMenuEl.hidden || isSettingsOpen()) return;
+  tooltipTimer = setTimeout(() => {
+    tooltipTimer = null;
+    tooltipAnchor = { x: lastMouse.x, y: lastMouse.y };
+    tooltipTextEl.textContent = text;
+    setTooltipImage(null);
+    placeTooltip();
+  }, TOOLTIP_DELAY_MS);
+}
+
+// ---- context menu ----
+let ctxTarget = null;
+
+function hideContextMenu() {
+  ctxMenuEl.hidden = true;
+  ctxTarget = null;
+}
+
+function hidePopups() {
+  hideContextMenu();
+  hideTooltip();
+}
+
+function showContextMenu(entry, x, y) {
+  ctxTarget = entry;
+  const hasChildren = isParent(entry.li);
+  ctxMenuEl.querySelectorAll(".ctx-item").forEach((item) => {
+    const action = item.dataset.action;
+    const disabled = action === "open" ? !entry.node.fileId : !hasChildren;
+    item.classList.toggle("is-disabled", disabled);
+    item.setAttribute("aria-disabled", String(disabled));
+  });
+  placePopup(ctxMenuEl, x, y, 2);
+}
+
+// ---- settings ----
+let settingsTimer = null;
+let settings = { theme: "light" };
+
+function isSettingsOpen() {
+  return settingsEl.classList.contains("is-open");
+}
+
+function openSettings() {
+  if (isSettingsOpen()) return;
+  hidePopups();
+  clearTimeout(settingsTimer);
+  settingsEl.hidden = false;
+  void settingsPanelEl.offsetHeight; // reflow してから transition を開始する
+  settingsEl.classList.add("is-open");
+  settingsCloseEl.focus();
+}
+
+function closeSettings() {
+  if (!isSettingsOpen()) return;
+  settingsEl.classList.remove("is-open");
+  clearTimeout(settingsTimer);
+  // transitionend が来ない場合の保険を兼ねて、アニメーション時間後に非表示にする
+  settingsTimer = setTimeout(() => {
+    if (!isSettingsOpen()) settingsEl.hidden = true;
+  }, SETTINGS_ANIMATION_MS);
+  settingsBtnEl.focus();
+}
+
+function applySettings(s) {
+  settings = { theme: s && s.theme === "dark" ? "dark" : "light" };
+  document.documentElement.dataset.theme = settings.theme;
+  themeEl.value = settings.theme;
+}
+
+function saveSettings() {
+  sendToFusion("saveSettings", JSON.stringify(settings)).catch((err) =>
+    console.error("設定の保存に失敗しました:", err)
+  );
+}
+
+settingsCloseEl.addEventListener("click", closeSettings);
+settingsEl.querySelector(".settings-backdrop").addEventListener("click", closeSettings);
+themeEl.addEventListener("change", () => {
+  applySettings({ ...settings, theme: themeEl.value });
+  saveSettings();
+});
+
+// ---- status / message ----
+// phase: connecting | cache | loading | done | error
+let phase = "connecting";
+let texts = { loading: "", done: "", error: "" };
+let statusCount = null;
+let receivedCount = 0;
+
+function renderStatus() {
+  let text = "";
+  let spin = false;
+  const count = typeof statusCount === "number" ? statusCount : receivedCount;
+  switch (phase) {
+    case "connecting":
+      spin = true;
+      text = "Fusion に接続中...";
+      break;
+    case "cache":
+      text = `キャッシュ表示中 (${view.entries.size}件)`;
+      break;
+    case "loading":
+      spin = true;
+      if (bufferView) text = `キャッシュ表示中・更新中... (${count}件)`;
+      else text = texts.loading || `読み込み中... (${count}件)`;
+      break;
+    case "done":
+      text = texts.done || `読み込み完了 (${view.entries.size}件)`;
+      break;
+    case "error":
+      text = texts.error || "読み込みに失敗しました";
+      break;
+  }
+  statusTextEl.textContent = text;
+  statusEl.title = phase === "loading" && texts.loading ? texts.loading : text;
+  statusSpinnerEl.hidden = !spin;
+  statusEl.classList.toggle("is-error", phase === "error");
+}
+
+function updateMessage() {
+  if (view.entries.size > 0) {
+    messageEl.hidden = true;
+    return;
+  }
+  let text;
+  let spin = false;
+  if (phase === "error") {
+    text = texts.error || "読み込みに失敗しました";
+  } else if (phase === "done" || phase === "cache") {
+    text = "表示するドキュメントがありません";
+  } else {
+    spin = true;
+    text = phase === "connecting" ? "Fusion に接続中..." : "データを取得中...";
+  }
+  messageTextEl.textContent = text;
+  messageSpinnerEl.hidden = !spin;
+  messageEl.classList.toggle("is-error", phase === "error");
+  messageEl.hidden = false;
+}
+
+// ---- protocol (Python -> JS) ----
+let latestLoadId = -Infinity; // 受け取った begin / tree の最新 loadId
+let activeLoadId = null; // begin を受けたロード
+let bufferView = null; // buffer モードで裏に組み立て中のツリー
+let liveRestore = null; // live モードで復元する状態
+
+function isStale(d) {
+  return typeof d.loadId === "number" && d.loadId < latestLoadId;
+}
+
+function resetLoad() {
+  activeLoadId = null;
+  bufferView = null;
+  liveRestore = null;
+  receivedCount = 0;
+  statusCount = null;
+  texts = { loading: "", done: "", error: "" };
+}
+
+// キャッシュからの全ツリー：即時表示
+function onTree(d) {
+  if (isStale(d)) return;
+  if (typeof d.loadId === "number") latestLoadId = d.loadId;
+  resetLoad();
+  const state = captureState(view);
+  const v = createView();
+  insertNodes(v, d.nodes, null);
+  phase = "cache";
+  showView(v, state);
+  renderStatus();
+}
+
+// ライブロード開始
+function onBegin(d) {
+  if (isStale(d)) return;
+  if (typeof d.loadId === "number") latestLoadId = d.loadId;
+  resetLoad();
+  activeLoadId = typeof d.loadId === "number" ? d.loadId : null;
+  phase = "loading";
+  if (d.mode === "buffer" && view.entries.size > 0) {
+    // 表示中（キャッシュ）のツリーは残し、裏で組み立てる
+    bufferView = createView();
+  } else {
+    // 空のツリーから段階的に表示する（直前の展開状態は引き継ぐ）
+    liveRestore = captureState(view);
+    showView(createView(), null);
+  }
+  renderStatus();
+  updateMessage();
+}
+
+function onAddNodes(d) {
+  if (isStale(d)) return;
+  if (typeof d.loadId === "number" && d.loadId > latestLoadId) {
+    // begin を取りこぼした場合は live として開始する
+    onBegin({ loadId: d.loadId, mode: "live" });
+  }
+
+  if (bufferView) {
+    receivedCount += insertNodes(bufferView, d.nodes, null).length;
+  } else {
+    const added = insertNodes(view, d.nodes, liveRestore);
+    receivedCount += added.length;
+    for (const e of added) {
+      markMatch(e);
+      if (liveRestore && liveRestore.selected === e.key && !view.root.querySelector(".tv-row.is-selected")) {
+        e.row.classList.add("is-selected");
+        setTabStop(e.row);
+      }
+    }
+    ensureTabStop();
+    updateMessage();
+  }
+  if (phase !== "error") {
+    phase = "loading";
+    renderStatus();
+  }
+}
+
+function onStatus(d) {
+  if (isStale(d)) return;
+  const text = typeof d.text === "string" ? d.text : "";
+  if (typeof d.count === "number") statusCount = d.count;
+  if (d.state === "error") {
+    texts.error = text;
+    phase = "error";
+    // エラー時は done が来ないので、バッファは捨てて表示中のツリーを残す
+    bufferView = null;
+    liveRestore = null;
+  } else if (d.state === "loading") {
+    texts.loading = text;
+    phase = "loading";
+  } else if (d.state === "done") {
+    texts.done = text;
+    // buffer の差し替えは done メッセージで行う
+    if (!bufferView) phase = "done";
+  }
+  renderStatus();
+  updateMessage();
+}
+
+function onDone(d) {
+  if (isStale(d)) return;
+  if (typeof d.loadId === "number" && d.loadId !== activeLoadId) return;
+  if (bufferView) {
+    const state = captureState(view);
+    const v = bufferView;
+    bufferView = null;
+    showView(v, state);
+  }
+  liveRestore = null;
+  if (phase !== "error") phase = "done";
+  renderStatus();
+  updateMessage();
+}
+
+function onThumbs(d) {
+  const data = d && d.data;
+  if (!data || typeof data !== "object") return;
+  Object.assign(thumbs, data);
+  // 表示中のツールチップの画像が届いたら更新する
+  if (tooltipTarget && !tooltipEl.hidden) {
+    const k = thumbKeyOf(tooltipTarget.node);
+    if (k && k in data) {
+      setTooltipImage(thumbs[k]);
+      placeTooltip();
+    }
+  }
+}
+
+const handlers = {
+  tree: onTree,
+  begin: onBegin,
+  addNodes: onAddNodes,
+  status: onStatus,
+  done: onDone,
+  thumbs: onThumbs,
+};
+
+window.fusionJavaScriptHandler = {
+  handle: function (action, data) {
+    try {
+      const fn = handlers[action];
+      if (!fn) {
+        console.warn("未知のアクション:", action);
+        return "OK";
+      }
+      let obj = data;
+      if (typeof data === "string") obj = data ? JSON.parse(data) : {};
+      fn(obj && typeof obj === "object" ? obj : {});
+    } catch (err) {
+      console.error(`handle(${action}) でエラー:`, err);
+    }
+    return "OK";
+  },
+};
+
+// ---- events: mouse ----
+document.documentElement.addEventListener("mouseleave", hideTooltip);
+
+treeEl.addEventListener("mouseover", (e) => {
+  const row = e.target.closest(".tv-row");
+  if (row && !row.contains(e.relatedTarget)) {
+    lastMouse = { x: e.clientX, y: e.clientY };
+    scheduleTooltip(row);
+  }
+});
+treeEl.addEventListener("mouseout", (e) => {
+  const row = e.target.closest(".tv-row");
+  if (row && !row.contains(e.relatedTarget)) hideTooltip();
+});
+treeEl.addEventListener("mousemove", (e) => {
+  lastMouse = { x: e.clientX, y: e.clientY };
+});
+
+treeEl.addEventListener("click", (e) => {
+  const row = e.target.closest(".tv-row");
+  if (!row) return;
+  if (e.target.closest(".tv-twisty")) {
+    toggle(nodeOf(row));
+    return;
+  }
+  select(row);
+  focusRow(row);
+});
+
+treeEl.addEventListener("dblclick", (e) => {
+  const row = e.target.closest(".tv-row");
+  if (!row || e.target.closest(".tv-twisty")) return;
+  const sel = window.getSelection && window.getSelection();
+  if (sel) sel.removeAllRanges();
+  const li = nodeOf(row);
+  if (isParent(li)) toggle(li);
+});
+
+treeEl.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  hidePopups();
+  const row = e.target.closest(".tv-row");
+  if (!row) return;
+  const entry = entryOf(nodeOf(row));
+  // プロジェクトノードではメニューを出さない
+  if (!entry || entry.node.kind === "project") return;
+  select(row);
+  focusRow(row);
+  showContextMenu(entry, e.clientX, e.clientY);
+});
+
+ctxMenuEl.addEventListener("contextmenu", (e) => e.preventDefault());
+ctxMenuEl.addEventListener("click", (e) => {
+  const item = e.target.closest(".ctx-item");
+  if (!item || !ctxTarget || item.classList.contains("is-disabled")) return;
+  const entry = ctxTarget;
+  hideContextMenu();
+  switch (item.dataset.action) {
+    case "open":
+      openFile(entry);
+      break;
+    case "expand":
+      setSubtreeOpen(entry.li, true);
+      break;
+    case "collapse":
+      setSubtreeOpen(entry.li, false);
+      break;
+  }
+});
+
+// ツールバーボタンのツールチップ
+toolbarEl.addEventListener("mouseover", (e) => {
+  const btn = e.target.closest(".tv-btn");
+  if (!btn || btn.contains(e.relatedTarget)) return;
+  lastMouse = { x: e.clientX, y: e.clientY };
+  scheduleButtonTooltip(btn);
+});
+toolbarEl.addEventListener("mouseout", (e) => {
+  const btn = e.target.closest(".tv-btn");
+  if (btn && !btn.contains(e.relatedTarget)) hideTooltip();
+});
+toolbarEl.addEventListener("mousemove", (e) => {
+  lastMouse = { x: e.clientX, y: e.clientY };
+});
+
+toolbarEl.addEventListener("click", (e) => {
+  const btn = e.target.closest(".tv-btn");
+  if (!btn) return;
+  hidePopups();
+  switch (btn.dataset.cmd) {
+    case "expandAll":
+      setAllOpen(true);
+      break;
+    case "collapseAll":
+      setAllOpen(false);
+      break;
+    case "reload":
+      requestReload();
+      break;
+    case "settings":
+      openSettings();
+      break;
+  }
+});
+
+let searchTimer = null;
+searchEl.addEventListener("input", () => {
+  hidePopups();
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => applySearch(searchEl.value), SEARCH_DELAY_MS);
+});
+searchEl.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  clearTimeout(searchTimer);
+  searchEl.value = "";
+  applySearch("");
+});
+
+document.addEventListener("mousedown", (e) => {
+  hideTooltip();
+  if (!ctxMenuEl.contains(e.target)) hideContextMenu();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (isSettingsOpen()) {
+    e.preventDefault();
+    closeSettings();
+  }
+  hidePopups();
+});
+treeEl.addEventListener("scroll", hidePopups);
+window.addEventListener("blur", hidePopups);
+
+// ---- events: keyboard ----
+treeEl.addEventListener("keydown", (e) => {
+  const row = e.target.closest(".tv-row");
+  if (!row) return;
+  const li = nodeOf(row);
+  const list = visibleRows();
+  const idx = list.indexOf(row);
+  switch (e.key) {
+    case "ArrowUp":
+      focusRow(list[idx - 1]);
+      break;
+    case "ArrowDown":
+      focusRow(list[idx + 1]);
+      break;
+    case "ArrowRight":
+      if (isParent(li)) {
+        if (!isOpen(li)) setOpen(li, true);
+        else focusRow(rowOf(childrenOf(li).querySelector(":scope > .tv-node")));
+      }
+      break;
+    case "ArrowLeft":
+      if (isParent(li) && isOpen(li)) setOpen(li, false);
+      else focusRow(rowOf(parentNodeOf(li)));
+      break;
+    case "Home":
+      focusRow(list[0]);
+      break;
+    case "End":
+      focusRow(list[list.length - 1]);
+      break;
+    case "Enter":
+      select(row);
+      break;
+    default:
+      return;
+  }
+  e.preventDefault();
+});
+
+// ---- dev fallback（adsk が無い通常ブラウザ用の疑似 Fusion） ----
+// ?mode=live : キャッシュなし（live）で開始 / ?error=1 : エラーを返す / ?theme=dark
+const dev = { active: false, timers: [], loadId: 0 };
+
+function devParam(name) {
+  try {
+    return new URLSearchParams(location.search).get(name);
+  } catch (err) {
+    return null;
+  }
+}
+
+function devPost(action, data) {
+  window.fusionJavaScriptHandler.handle(action, JSON.stringify(data));
+}
+
+function devSchedule(fn, ms) {
+  dev.timers.push(
+    setTimeout(() => {
+      if (dev.active) fn();
+    }, ms)
+  );
+}
+
+function devClearTimers() {
+  dev.timers.forEach(clearTimeout);
+  dev.timers = [];
+}
+
+function devSampleNodes() {
+  const P = "fab fa-fort-awesome";
+  const D3 = "fas fa-dice-d6";
+  const D2 = "fas fa-drafting-compass";
+  const f = (id, parentId, text, kind, key, extra) => ({
+    id, parentId, text, kind, icon: kind === "f2d" ? D2 : D3, fileId: "v-" + key, fileKey: key, thumbKey: null, extra: !!extra,
+  });
+  return [
+    { id: -1, parentId: null, text: "-- プロジェクト名:サンプル --", kind: "project", icon: P, fileId: null, fileKey: null, thumbKey: "k1" },
+    f(1, -1, "Assy.f3d", "f3d", "k1"),
+    { id: -2, parentId: null, text: "-- プロジェクト名:共通部品 --", kind: "project", icon: P, fileId: null, fileKey: null, thumbKey: "k6" },
+    f(10, -2, "Bolt.f3d", "f3d", "k6"),
+    f(2, 1, "Frame.f3d", "f3d", "k2"),
+    f(3, 1, "Sub-Assy.f3d", "f3d", "k3"),
+    f(4, 3, "Shaft.f3d", "f3d", "k4"),
+    f(5, 3, "Frame.f3d", "f3d", "k2"),
+    f(6, 3, "Washer.f3d", "f3d", "k5", true),
+    f(7, 4, "Bolt.f3d", "f3d", "k6"),
+    f(8, 1, "Assy.f2d", "f2d", "k7"),
+    f(9, 2, "Frame.f2d", "f2d", "k8", true),
+  ];
+}
+
+function devThumb(key, index) {
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 120;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = `hsl(${(index * 57) % 360}, 55%, 60%)`;
+    ctx.fillRect(0, 0, 160, 120);
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 20px sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText(key, 80, 68);
+    return canvas.toDataURL("image/png").split(",")[1];
+  } catch (err) {
+    return "";
+  }
+}
+
+function devThumbs(keys) {
+  const data = {};
+  keys.forEach((k) => (data[k] = devThumb(k, Number(k.slice(1)) || 0)));
+  return data;
+}
+
+function devRunLoad() {
+  devClearTimers();
+  const loadId = ++dev.loadId;
+  const all = devSampleNodes();
+  // extra（キャッシュ保存後に増えたノード）を除いたものをキャッシュとして扱う
+  const strip = ({ extra, ...rest }) => rest;
+  const live = devParam("mode") === "live" && loadId === 1;
+
+  if (!live) {
+    devPost("tree", { loadId, source: "cache", nodes: all.filter((n) => !n.extra).map(strip) });
+  }
+  devPost("begin", { loadId, mode: live ? "live" : "buffer" });
+
+  if (devParam("error")) {
+    devSchedule(() => devPost("status", { loadId, state: "error", text: "参照情報を取得できませんでした（dev）", count: 0 }), 600);
+    return;
+  }
+
+  const ids = [[-1, 1, -2, 10], [2, 3], [4, 5, 6, 7], [8, 9]];
+  const byId = new Map(all.map((n) => [n.id, strip(n)]));
+  let sent = 0;
+  ids.forEach((chunk, i) => {
+    devSchedule(() => {
+      sent += chunk.length;
+      devPost("addNodes", { loadId, nodes: chunk.map((id) => byId.get(id)) });
+      devPost("status", { loadId, state: "loading", text: `読み込み中... ${sent}件`, count: sent });
+    }, 600 * (i + 1));
+  });
+  const doneAt = 600 * (ids.length + 1);
+  devSchedule(() => {
+    devPost("status", { loadId, state: "done", text: `読み込み完了 ${sent}件`, count: sent });
+    devPost("done", { loadId });
+  }, doneAt);
+  devSchedule(() => devPost("thumbs", { data: devThumbs(["k1", "k2", "k3"]) }), doneAt + 300);
+  devSchedule(() => devPost("thumbs", { data: devThumbs(["k4", "k5", "k6", "k7", "k8"]) }), doneAt + 1500);
+}
+
+function devFusionSendData(action, data) {
+  console.log("[dev] fusionSendData:", action, data);
+  switch (action) {
+    case "htmlLoaded":
+      setTimeout(() => dev.active && devRunLoad(), 50);
+      return Promise.resolve(JSON.stringify({ settings: { theme: devParam("theme") === "dark" ? "dark" : "light" } }));
+    case "reload":
+      setTimeout(() => dev.active && devRunLoad(), 50);
+      return Promise.resolve("");
+    case "getTooltip":
+      return new Promise((resolve) => {
+        setTimeout(() => {
+          let obj = {};
+          try {
+            obj = JSON.parse(data);
+          } catch (err) {
+            /* ignore */
+          }
+          const e = view.entries.get(Number(obj.id));
+          const name = e ? e.node.text : "?";
+          resolve(`${name}\nid: ${obj.id}\nfileId: ${obj.fileId}\n(dev のツールチップ)`);
+        }, 300);
+      });
+    default:
+      return Promise.resolve("");
+  }
+}
+
+function startDev() {
+  console.warn("adsk が見つからないため dev モードで起動します");
+  dev.active = true;
+  startFusion();
+}
+
+// 遅れて adsk が見つかった場合は dev モードを止めて初期状態に戻す
+function stopDev() {
+  if (!dev.active) return;
+  dev.active = false;
+  devClearTimers();
+  latestLoadId = -Infinity;
+  resetLoad();
+  phase = "connecting";
+  showView(createView(), null);
+  renderStatus();
+}
+
+// ---- init ----
+function startFusion() {
+  sendToFusion("htmlLoaded", "").then(
+    (ret) => {
+      let obj = null;
+      try {
+        obj = JSON.parse(ret || "null");
+      } catch (err) {
+        console.error("htmlLoaded の戻り値を解釈できません:", err);
+      }
+      if (obj && obj.settings) applySettings(obj.settings);
+    },
+    (err) => console.error("Fusion への通知に失敗しました:", err)
+  );
+  if (phase === "connecting") {
+    phase = "loading";
+    renderStatus();
+    updateMessage();
+  }
+}
+
+function waitForAdsk() {
+  const started = Date.now();
+  const timer = setInterval(() => {
+    if (window.adsk) {
+      clearInterval(timer);
+      stopDev();
+      // Fusion へ準備完了を通知（データは fusionJavaScriptHandler で非同期に受け取る）
+      setTimeout(startFusion, 100);
+      return;
+    }
+    if (DEV_ENABLED && !dev.active && dev.loadId === 0 && Date.now() - started >= DEV_FALLBACK_MS) startDev();
+  }, ADSK_POLL_MS);
+}
+
+applySettings(settings);
+renderStatus();
+updateMessage();
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", waitForAdsk);
+} else {
+  waitForAdsk();
+}
