@@ -10,6 +10,7 @@ from ... import config
 from ...lib import fusionAddInUtils as futil
 from .DataFileContainer import DataFileContainer
 from . import Exporter as ExporterModule
+from . import i18n
 from . import TreeStore
 
 app = adsk.core.Application.get()
@@ -17,8 +18,8 @@ ui = app.userInterface
 
 # TODO ********************* Change these names *********************
 CMD_ID = f"{config.COMPANY_NAME}_{config.ADDIN_NAME}_DocumentTree"
-CMD_NAME = config.CMD_NAME
-CMD_Description = config.CMD_Description
+CMD_NAME = i18n.tr("CmdName")
+CMD_Description = i18n.tr("CmdDescription")
 PALETTE_NAME = config.PALETTE_NAME
 IS_PROMOTED = True
 
@@ -275,7 +276,7 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs) -> None:
         if action == "htmlLoaded":
             futil.log(f"{CMD_NAME}: htmlLoaded received.")
             # 起動時 設定を返し、ロードはCustomEventで非同期に開始する
-            html_args.returnData = json.dumps({"settings": TreeStore.loadSettings()})
+            html_args.returnData = json.dumps({"lang": i18n.get_language_code(), "settings": TreeStore.loadSettings()})
             _fire_start_load(True)
 
         elif action == "reload":
@@ -305,7 +306,7 @@ def palette_incoming(html_args: adsk.core.HTMLEventArgs) -> None:
             fmt = obj.get("format") if isinstance(obj, dict) else None
             eventArgs = {"action": "startExport", "format": fmt}
             if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
-                _send_export_status("error", config.MESSAGES["ExportError"].format("Failed to fire startExport event."))
+                _send_export_status("error", i18n.tr("ExportError", "Failed to fire startExport event."))
 
     except Exception:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
@@ -439,7 +440,7 @@ def _fire_start_load(force: bool) -> None:
     """
     eventArgs = {"action": "startLoad", "force": force}
     if not app.fireCustomEvent(_myCustomEventId, json.dumps(eventArgs)):
-        _send_error_to_palette("Error: Failed to fire startLoad event.")
+        _send_error_to_palette(i18n.tr("LoadError", "Failed to fire startLoad event."))
 
 
 def _fire_load_step(loadId: int) -> bool:
@@ -601,13 +602,13 @@ def _start_load(force: bool) -> None:
             futil.log(f"Tree sent from cache. ({len(nodes)} nodes)")
 
         _send_to_palette(palette, "begin", {"loadId": loadId, "mode": mode})
-        _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(0), 0)
+        _send_status(palette, loadId, "loading", i18n.tr("Loading", 0), 0)
 
         if not _fire_load_step(loadId):
             raise Exception("Failed to fire loadStep event.")
     except Exception as e:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
-        _abort_load(f"Error: {e}")
+        _abort_load(i18n.tr("LoadError", e))
 
 
 def _abort_load(msg: str = "") -> None:
@@ -665,7 +666,7 @@ def _load_step(loadId: int) -> None:
                 return
 
             if len(container.getNodes()) < 1:
-                _abort_load(config.MESSAGES["NoDataError"])
+                _abort_load(i18n.tr("NoDataError"))
                 return
 
         # ツリー構造の完了 (バージョン確認の前)
@@ -695,7 +696,7 @@ def _load_step(loadId: int) -> None:
 
         if not done:
             if not _loadTreeDone:
-                _send_status(palette, loadId, "loading", config.MESSAGES["Loading"].format(count), count)
+                _send_status(palette, loadId, "loading", i18n.tr("Loading", count), count)
             if not _fire_load_step(loadId):
                 raise Exception("Failed to fire loadStep event.")
             return
@@ -707,7 +708,7 @@ def _load_step(loadId: int) -> None:
         futil.log("Version check completed.")
     except Exception as e:
         futil.log("Failed:\n{}".format(traceback.format_exc()))
-        _abort_load(f"Error: {e}")
+        _abort_load(i18n.tr("LoadError", e))
 
 
 def _load_done_text(container: DataFileContainer) -> str:
@@ -717,8 +718,8 @@ def _load_done_text(container: DataFileContainer) -> str:
     count = container.fileNodeCount
     outdated = sum(1 for n in container.getNodes() if n.get("outdated"))
     if outdated > 0:
-        return config.MESSAGES["LoadDoneOutdated"].format(count, outdated)
-    return config.MESSAGES["LoadDone"].format(count)
+        return i18n.tr("LoadDoneOutdated", count, outdated)
+    return i18n.tr("LoadDone", count)
 
 
 # ***** エクスポート *****
@@ -761,7 +762,7 @@ def _start_export(fmt: str) -> None:
     global _exportId, _exporter
 
     if fmt not in ExporterModule.FORMATS:
-        _send_export_status("error", config.MESSAGES["ExportError"].format(f"Unknown format: {fmt}"))
+        _send_export_status("error", i18n.tr("ExportError", f"Unknown format: {fmt}"))
         return
 
     if _exporter is not None:
@@ -770,13 +771,13 @@ def _start_export(fmt: str) -> None:
 
     container = _dataContainer
     if not _loadTreeDone or container is None or container.errorMessage or len(container.getNodes()) < 1:
-        _send_export_status("error", config.MESSAGES["ExportNotReady"])
+        _send_export_status("error", i18n.tr("ExportNotReady"))
         return
 
     try:
         dlg = ui.createFileDialog()
         dlg.isMultiSelectEnabled = False
-        dlg.title = config.MESSAGES["ExportTitle"]
+        dlg.title = i18n.tr("ExportTitle")
         dlg.filter = "CSV (*.csv)" if fmt == "csv" else "JSON (*.json)"
         dlg.initialFilename = ExporterModule.defaultFileName(container, fmt)
         if dlg.showSave() != adsk.core.DialogResults.DialogOK:
@@ -792,14 +793,14 @@ def _start_export(fmt: str) -> None:
         _exporter = ExporterModule.Exporter(container, fmt, path)
         done, total = _exporter.progress
         futil.log(f"Start export: {path} ({total} files)")
-        _send_export_status("running", config.MESSAGES["Exporting"].format(done, total), done, total)
+        _send_export_status("running", i18n.tr("Exporting", done, total), done, total)
 
         if not _fire_export_step(exportId):
             raise Exception("Failed to fire exportStep event.")
     except Exception as e:
         futil.log("Export Failed:\n{}".format(traceback.format_exc()))
         _exporter = None
-        _send_export_status("error", config.MESSAGES["ExportError"].format(e))
+        _send_export_status("error", i18n.tr("ExportError", e))
 
 
 def _export_step(exportId: int) -> None:
@@ -818,7 +819,7 @@ def _export_step(exportId: int) -> None:
         done, total = exporter.progress
 
         if not collected:
-            _send_export_status("running", config.MESSAGES["Exporting"].format(done, total), done, total)
+            _send_export_status("running", i18n.tr("Exporting", done, total), done, total)
             if not _fire_export_step(exportId):
                 raise Exception("Failed to fire exportStep event.")
             return
@@ -826,11 +827,11 @@ def _export_step(exportId: int) -> None:
         exporter.write()
         _exporter = None
         futil.log(f"Export completed: {exporter.path}")
-        _send_export_status("done", config.MESSAGES["ExportDone"].format(exporter.path), done, total)
+        _send_export_status("done", i18n.tr("ExportDone", exporter.path), done, total)
     except Exception as e:
         futil.log("Export Failed:\n{}".format(traceback.format_exc()))
         _exporter = None
-        _send_export_status("error", config.MESSAGES["ExportError"].format(e))
+        _send_export_status("error", i18n.tr("ExportError", e))
 
 
 def _start_thumbnail_polling(container: DataFileContainer) -> None:

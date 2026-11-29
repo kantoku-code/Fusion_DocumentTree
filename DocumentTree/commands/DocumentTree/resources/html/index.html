@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja" data-theme="light">
+<html lang="en" data-theme="light">
 
 <head>
     <meta charset="UTF-8">
@@ -13,21 +13,21 @@
 
 <body>
     <div class="tv-toolbar">
-        <input type="search" id="search" class="tv-search" placeholder="検索 (* ? 使用可)" autocomplete="off"
-            aria-label="検索">
-        <button type="button" class="tv-btn" data-cmd="expandAll" data-tooltip="全て展開" aria-label="全て展開">
+        <input type="search" id="search" class="tv-search" placeholder="Search (* ? allowed)" autocomplete="off"
+            aria-label="Search (* ? allowed)" data-i18n-placeholder="search" data-i18n-aria="search">
+        <button type="button" class="tv-btn" data-cmd="expandAll" data-tooltip="Expand all" aria-label="Expand all" data-i18n-title="expandAll">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M4 3h8M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" />
                 <path d="M4 13h8" fill="none" stroke="currentColor" stroke-width="1.2" />
             </svg>
         </button>
-        <button type="button" class="tv-btn" data-cmd="collapseAll" data-tooltip="全て折りたたむ" aria-label="全て折りたたむ">
+        <button type="button" class="tv-btn" data-cmd="collapseAll" data-tooltip="Collapse all" aria-label="Collapse all" data-i18n-title="collapseAll">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M4 3h8M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.2" />
                 <path d="M4 13h8" fill="none" stroke="currentColor" stroke-width="1.2" />
             </svg>
         </button>
-        <button type="button" class="tv-btn" data-cmd="export" data-tooltip="エクスポート" aria-label="エクスポート"
+        <button type="button" class="tv-btn" data-cmd="export" data-tooltip="Export" aria-label="Export" data-i18n-title="export"
             aria-haspopup="menu" disabled>
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.2"
@@ -36,7 +36,7 @@
                     stroke-linecap="round" stroke-linejoin="round" />
             </svg>
         </button>
-        <button type="button" class="tv-btn" data-cmd="reload" data-tooltip="再読み込み" aria-label="再読み込み">
+        <button type="button" class="tv-btn" data-cmd="reload" data-tooltip="Reload" aria-label="Reload" data-i18n-title="reload">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path d="M13 8a5 5 0 1 1-1.6-3.7" fill="none" stroke="currentColor" stroke-width="1.2"
                     stroke-linecap="round" />
@@ -44,7 +44,7 @@
                     stroke-linecap="round" stroke-linejoin="round" />
             </svg>
         </button>
-        <button type="button" class="tv-btn" data-cmd="settings" data-tooltip="設定" aria-label="設定">
+        <button type="button" class="tv-btn" data-cmd="settings" data-tooltip="Settings" aria-label="Settings" data-i18n-title="settings">
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                 <path
                     d="M6.9 1.5h2.2l.4 1.8 1.1.5 1.6-1 1.5 1.5-1 1.6.5 1.1 1.8.4v2.2l-1.8.4-.5 1.1 1 1.6-1.5 1.5-1.6-1-1.1.5-.4 1.8H6.9l-.4-1.8-1.1-.5-1.6 1-1.5-1.5 1-1.6-.5-1.1-1.8-.4V6.9l1.8-.4.5-1.1-1-1.6 1.5-1.5 1.6 1 1.1-.5z"
@@ -58,24 +58,24 @@
         <div id="tree" class="tv"></div>
         <div id="tree-message" class="tv-message">
             <span class="tv-spinner"></span>
-            <span class="tv-message-text">データを取得中...</span>
+            <span class="tv-message-text">Fetching data...</span>
         </div>
     </div>
 
     <div id="status" class="tv-status" role="status">
         <span class="tv-spinner"></span>
-        <span class="tv-status-text">Fusion に接続中...</span>
+        <span class="tv-status-text">Connecting to Fusion...</span>
     </div>
 
     <div id="ctx-menu" class="ctx-menu" hidden>
-        <div class="ctx-item" data-action="open">ファイルを開く</div>
-        <div class="ctx-item" data-action="expand">展開</div>
-        <div class="ctx-item" data-action="collapse">折りたたむ</div>
+        <div class="ctx-item" data-action="open" data-i18n="ctxOpen">Open file</div>
+        <div class="ctx-item" data-action="expand" data-i18n="ctxExpand">Expand</div>
+        <div class="ctx-item" data-action="collapse" data-i18n="ctxCollapse">Collapse</div>
     </div>
 
     <div id="export-menu" class="ctx-menu" role="menu" hidden>
-        <div class="ctx-item" role="menuitem" data-format="csv">CSV で出力</div>
-        <div class="ctx-item" role="menuitem" data-format="json">JSON で出力</div>
+        <div class="ctx-item" role="menuitem" data-format="csv" data-i18n="exportCsv">Export as CSV</div>
+        <div class="ctx-item" role="menuitem" data-format="json" data-i18n="exportJson">Export as JSON</div>
     </div>
 
     <div id="tooltip" class="tooltip" hidden>
@@ -87,8 +87,8 @@
         <div class="settings-backdrop"></div>
         <div class="settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
             <div class="settings-header">
-                <span id="settings-title" class="settings-title">設定</span>
-                <button type="button" class="settings-close" aria-label="閉じる">
+                <span id="settings-title" class="settings-title" data-i18n="settings">Settings</span>
+                <button type="button" class="settings-close" aria-label="Close" data-i18n-aria="close">
                     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
                         <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.2" />
                     </svg>
@@ -96,16 +96,17 @@
             </div>
             <div class="settings-body">
                 <div class="settings-row">
-                    <label for="setting-theme" class="settings-label">カラーテーマ</label>
+                    <label for="setting-theme" class="settings-label" data-i18n="theme">Color theme</label>
                     <select id="setting-theme" class="settings-select">
-                        <option value="light">ライト</option>
-                        <option value="dark">ダーク</option>
+                        <option value="light" data-i18n="themeLight">Light</option>
+                        <option value="dark" data-i18n="themeDark">Dark</option>
                     </select>
                 </div>
             </div>
         </div>
     </div>
 
+    <script src="i18n.js"></script>
     <script src="treeview.js"></script>
 </body>
 

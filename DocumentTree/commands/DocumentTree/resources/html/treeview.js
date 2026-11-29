@@ -40,7 +40,7 @@ function createView() {
   const root = document.createElement("ul");
   root.className = "tv-list";
   root.setAttribute("role", "tree");
-  root.setAttribute("aria-label", "ドキュメントツリー");
+  root.setAttribute("aria-label", t("treeLabel"));
   return { root, entries: new Map() };
 }
 
@@ -412,13 +412,13 @@ function openFile(entry) {
 
 function requestReload() {
   phase = "loading";
-  texts.loading = "再読み込み中...";
+  texts.loading = t("reloading");
   renderStatus();
   updateMessage();
   sendToFusion("reload", "{}").catch((err) => {
     console.error("再読み込みの要求に失敗しました:", err);
     phase = "error";
-    texts.error = "再読み込みの要求に失敗しました";
+    texts.error = t("reloadReqFailed");
     renderStatus();
     updateMessage();
   });
@@ -581,11 +581,11 @@ function showExportMenu() {
 
 function requestExport(format) {
   if (!canExport()) return;
-  exportInfo = { state: "running", text: "保存先を選択してください..." };
+  exportInfo = { state: "running", text: t("selectDest") };
   renderStatus();
   sendToFusion("export", JSON.stringify({ format })).catch((err) => {
     console.error("エクスポートの要求に失敗しました:", err);
-    exportInfo = { state: "error", text: "エクスポートの要求に失敗しました" };
+    exportInfo = { state: "error", text: t("exportReqFailed") };
     renderStatus();
   });
 }
@@ -664,25 +664,25 @@ function renderStatus() {
   switch (phase) {
     case "connecting":
       spin = true;
-      text = "Fusion に接続中...";
+      text = t("connecting");
       break;
     case "cache":
-      text = `キャッシュ表示中 (${view.entries.size}件)`;
+      text = t("cacheShown", view.entries.size);
       break;
     case "loading":
       spin = true;
-      if (bufferView) text = `キャッシュ表示中・更新中... (${count}件)`;
-      else text = texts.loading || `読み込み中... (${count}件)`;
+      if (bufferView) text = t("cacheUpdating", count);
+      else text = texts.loading || t("loadingN", count);
       break;
     case "done":
-      text = texts.done || `読み込み完了 (${view.entries.size}件)`;
+      text = texts.done || t("loadDoneN", view.entries.size);
       if (versionCheck && versionCheck.checked < versionCheck.total) {
         spin = true;
-        text += ` ・バージョン確認中 (${versionCheck.checked}/${versionCheck.total})`;
+        text += t("versionChecking", versionCheck.checked, versionCheck.total);
       }
       break;
     case "error":
-      text = texts.error || "読み込みに失敗しました";
+      text = texts.error || t("loadFailed");
       break;
   }
   // エクスポートの状況はロード完了後の表示より優先する
@@ -707,12 +707,12 @@ function updateMessage() {
   let text;
   let spin = false;
   if (phase === "error") {
-    text = texts.error || "読み込みに失敗しました";
+    text = texts.error || t("loadFailed");
   } else if (phase === "done" || phase === "cache") {
-    text = "表示するドキュメントがありません";
+    text = t("noDocs");
   } else {
     spin = true;
-    text = phase === "connecting" ? "Fusion に接続中..." : "データを取得中...";
+    text = phase === "connecting" ? t("connecting") : t("fetching");
   }
   messageTextEl.textContent = text;
   messageSpinnerEl.hidden = !spin;
@@ -1228,7 +1228,7 @@ function devFusionSendData(action, data) {
   switch (action) {
     case "htmlLoaded":
       setTimeout(() => dev.active && devRunLoad(), 50);
-      return Promise.resolve(JSON.stringify({ settings: { theme: devParam("theme") === "dark" ? "dark" : "light" } }));
+      return Promise.resolve(JSON.stringify({ lang: devParam("lang") || "1033", settings: { theme: devParam("theme") === "dark" ? "dark" : "light" } }));
     case "reload":
       setTimeout(() => dev.active && devRunLoad(), 50);
       return Promise.resolve("");
@@ -1298,6 +1298,11 @@ function startFusion() {
         console.error("htmlLoaded の戻り値を解釈できません:", err);
       }
       if (obj && obj.settings) applySettings(obj.settings);
+      if (obj && obj.lang) {
+        applyLanguage(obj.lang);
+        renderStatus();
+        updateMessage();
+      }
     },
     (err) => console.error("Fusion への通知に失敗しました:", err)
   );
@@ -1322,6 +1327,7 @@ function waitForAdsk() {
   }, ADSK_POLL_MS);
 }
 
+applyLanguage(currentLang);
 applySettings(settings);
 renderStatus();
 updateMessage();

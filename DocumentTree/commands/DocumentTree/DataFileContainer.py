@@ -7,6 +7,7 @@ from collections import deque
 from ... import config
 from ...lib import fusionAddInUtils as futil
 from . import FileInfo
+from . import i18n
 
 
 # 対象拡張子
@@ -386,7 +387,7 @@ class DataFileContainer:
                 {
                     "id": projectId,
                     "parentId": None,
-                    "text": config.MESSAGES["ProjectNamePrefix"].format(projectName),
+                    "text": i18n.tr("ProjectNamePrefix", projectName),
                     "projectName": projectName,
                     "kind": "project",
                     "icon": ICON_PROJECT,
@@ -538,7 +539,7 @@ class DataFileContainer:
 
         # オフラインチェック
         if app.isOffLine:
-            return config.MESSAGES["OfflineError"]
+            return i18n.tr("OfflineError")
 
         # datafileチェック
         actData: adsk.core.DataFile = None
@@ -547,7 +548,7 @@ class DataFileContainer:
         except Exception:
             actData = None
         if not actData:
-            return config.MESSAGES["NoDataError"]
+            return i18n.tr("NoDataError")
 
         return ""
 
@@ -652,7 +653,7 @@ class DataFileContainer:
         key = self._cacheKey(datafile)
         if key not in self._tooltipCache:
             info = self.getFileInfo(datafile)
-            self._tooltipCache[key] = FileInfo.formatTooltip(info, config.MESSAGES["UnknownUser"])
+            self._tooltipCache[key] = FileInfo.formatTooltip(info, config.UNKNOWN_USER)
 
         return self._tooltipCache[key]
 

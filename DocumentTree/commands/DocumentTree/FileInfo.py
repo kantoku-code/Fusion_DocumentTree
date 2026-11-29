@@ -4,6 +4,8 @@
 import datetime
 import adsk.core
 
+from . import i18n
+
 
 # 出力項目 (CSV の列順を兼ねる)
 FIELDS = (
@@ -181,32 +183,32 @@ def formatTooltip(info: dict, unknownUser: str = "?") -> str:
     def date(value):
         return text(value).replace("T", " ")
 
-    ver = f"Version: {text(info.get('versionNumber'))}"
+    ver = i18n.tr("TipVersion", text(info.get('versionNumber')))
     latest = info.get("latestVersionNumber")
     if info.get("isOutdated"):
-        ver += f"  (最新: {latest})  ⚠ 最新ではありません"
+        ver += "  " + i18n.tr("TipOutdated", latest)
     elif latest is not None:
-        ver += "  (最新)"
+        ver += "  " + i18n.tr("TipIsLatest")
 
     location = text(info.get("projectName"))
     if info.get("folderPath"):
         location += "/" + info["folderPath"]
 
     lines = [
-        f"FileName: {text(info.get('fullName'))}",
+        i18n.tr("TipFileName", text(info.get('fullName'))),
         ver,
-        f"Location: {location}",
-        f"Created: {text(info.get('createdBy'), unknownUser)}  {date(info.get('dateCreated'))}",
-        f"Updated: {text(info.get('lastUpdatedBy'), unknownUser)}  {date(info.get('dateModified'))}",
+        i18n.tr("TipLocation", location),
+        i18n.tr("TipCreated", text(info.get('createdBy'), unknownUser), date(info.get('dateCreated'))),
+        i18n.tr("TipUpdated", text(info.get('lastUpdatedBy'), unknownUser), date(info.get('dateModified'))),
     ]
     if info.get("milestoneName"):
-        lines.append(f"Milestone: {info['milestoneName']}")
+        lines.append(i18n.tr("TipMilestone", info['milestoneName']))
     if info.get("isInUse"):
-        lines.append(f"In use: {', '.join(info.get('inUseBy') or []) or '?'}")
+        lines.append(i18n.tr("TipInUse", ', '.join(info.get('inUseBy') or []) or '?'))
     if info.get("isReadOnly"):
-        lines.append("Read only")
+        lines.append(i18n.tr("TipReadOnly"))
     if info.get("hasOutofDateChildReferences"):
-        lines.append("⚠ 最新でない参照を含みます")
+        lines.append(i18n.tr("TipOutdatedRefs"))
     if info.get("description"):
         lines.append(info["description"])
 

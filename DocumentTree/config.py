@@ -23,10 +23,6 @@ COMPANY_NAME = "kantoku"
 # Palettes
 sample_palette_id = f"{COMPANY_NAME}_{ADDIN_NAME}_palette_id"
 
-# Command Definitions
-CMD_NAME = "ドキュメント ツリー"
-CMD_Description = "関連ドキュメントをツリー表示します"
-
 # Palette
 PALETTE_NAME = "Document Tree"
 
@@ -39,17 +35,5 @@ PANEL_NAME = "Document"
 PANEL_AFTER = ""
 
 # Messages
-MESSAGES = {
-    "OfflineError": "オフラインモードではチェック出来ません!!",
-    "NoDataError": "関連ドキュメントは有りません!",
-    "UnknownUser": "?????",
-    "ProjectNamePrefix": "-- プロジェクト名:{} --",
-    "Loading": "読み込み中... ({})",
-    "LoadDone": "{} 件",
-    "LoadDoneOutdated": "{} 件 (最新でない参照: {} 件)",
-    "ExportTitle": "エクスポート",
-    "ExportNotReady": "読み込みが完了してからエクスポートしてください",
-    "Exporting": "エクスポート中... ({}/{})",
-    "ExportDone": "出力しました: {}",
-    "ExportError": "エクスポートに失敗しました: {}",
-}
+# 表示文言は commands/DocumentTree/i18n.py (多言語化)
+UNKNOWN_USER = "?????"
