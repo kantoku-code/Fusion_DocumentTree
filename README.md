@@ -3,6 +3,10 @@ This is an add-in for Autodesk Fusion.
 
 Display the dependencies of Autodesk Fusion documents in a tree view.
 
+![Expanded document tree with designs, drawings and a version warning](docs/images/tree-en.png)
+
+[日本語](#日本語)
+
 ---
 
 ## **Installation**:
@@ -20,10 +24,16 @@ To uninstall, delete the copied "DocumentTree" folder.
 
 - After launching the add-in, the "Document Tree" command will be added to the "Add-Ins" panel of the "Utilities" tab in the "Design" workspace.
 
-- Open a document saved in the cloud and execute the command. A palette will appear, displaying the related documents as a tree.
+  ![Document Tree command in the Add-Ins menu](docs/images/command-en.png)
+
+- Open a document saved in the cloud and execute the command. A palette will appear, displaying the related documents as a tree. Use the first toolbar button to expand all nodes.
+
+  ![Expanded tree in the palette](docs/images/tree-en.png)
 
 - Right-clicking on a document and selecting "Open file" opens that document (if it is already open, it is activated).
   - The latest version of the document is opened.
+
+  ![Right-click menu with Open file](docs/images/context-menu-en.png)
 
 ---
 
@@ -71,6 +81,8 @@ To uninstall, delete the copied "DocumentTree" folder.
     - Color Theme (Light / Dark)
   - Settings are restored the next time the palette is shown.
 
+  ![Color theme setting](docs/images/settings-en.png)
+
 - **Keyboard operation**
   - ↑ / ↓ : Move to the previous / next item
   - → : Expand a node, or move to its first child if already expanded
@@ -98,11 +110,13 @@ The following environment is confirmed.
 ---
 ---
 
-# *** 以下は日本語です。***
+# 日本語
 
 このアドインは、Autodesk Fusion用アドインです。
 
 Autodesk Fusion のドキュメントの依存関係をツリー表示します。
+
+![デザイン、図面、バージョン警告を表示したツリー](docs/images/tree.png)
 
 ---
 
@@ -120,10 +134,16 @@ Autodesk Fusion のドキュメントの依存関係をツリー表示します�
 
 - アドイン起動後は、"デザイン" ワークスペースの "ユーティリティ" タブ内 "アドイン" パネルに "ドキュメントツリー" コマンドが追加されます。
 
-- クラウドに保存されたドキュメントを開いた状態でコマンドを実行すると、パレットが表示され、関連するドキュメントがツリー表示されます。
+  ![アドインメニュー内のドキュメントツリーコマンド](docs/images/command.png)
+
+- クラウドに保存されたドキュメントを開いた状態でコマンドを実行すると、パレットが表示され、関連するドキュメントがツリー表示されます。ツールバー左端のボタンで全て展開できます。
+
+  ![全て展開したドキュメントツリー](docs/images/tree.png)
 
 - ドキュメントを右クリックして "ファイルを開く" を選ぶと、該当するドキュメントが開きます（既に開いている場合はアクティブになります）。
   - 開かれるのは最新バージョンです。
+
+  ![右クリックメニューのファイルを開く](docs/images/context-menu.png)
 
 ---
 
@@ -170,6 +190,8 @@ Autodesk Fusion のドキュメントの依存関係をツリー表示します�
   - ツールバーの "設定" ボタンで設定パネルが開きます。
     - カラーテーマ（ライト／ダーク）
   - 設定は次回表示時に復元されます。
+
+  ![カラーテーマの設定画面](docs/images/settings.png)
 
 - **キーボード操作**
   - ↑ / ↓ : 前 / 次の項目へ移動
