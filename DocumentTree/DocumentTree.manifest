@@ -20,7 +20,7 @@
 		"1034":	"Muestra los documentos relacionados en forma de árbol.",
 		"1055":	"İlgili belgeleri ağaç yapısında görüntüler."
 	},
-	"version":	"0.2.0",
+	"version":	"0.2.1",
 	"runOnStartup":	true,
 	"supportedOS":	"windows",
 	"editEnabled":	true,
